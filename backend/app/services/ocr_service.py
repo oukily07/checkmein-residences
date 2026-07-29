@@ -1,0 +1,931 @@
+"""Identity document OCR: image -> raw text -> structured fields.
+
+Two extraction paths — MRZ-first, then heuristic fallback:
+
+**MRZ (Machine Readable Zone)** — ICAO 9303 standard: character-for-character,
+checksummed data that is far more reliable than free-text OCR.  Supported
+formats:
+
+  - **TD3** (2 lines × 44 chars) — passports (MRZ on the photo page).
+  - **TD1** (3 lines × 30 chars) — national ID cards including the Moroccan
+    CNIE électronique (MRZ on the back of the card).
+
+When MRZ lines are found in the OCR output, extraction from MRZ is
+authoritative.  If no valid MRZ is detected, the service falls back to
+layout/regex heuristics over the printed text fields.
+
+**Glare detection** is non-blocking — it flags the image for a frontend
+soft-warning without rejecting the upload.
+
+Model loading is expensive (downloads weights on first use), so the
+predictor is created once, lazily, on first call — not at import time.
+This also means the app doesn't crash on startup if ``python-doctr[torch]``
+isn't installed yet; extraction just falls back to empty fields with a
+logged warning until it is.
+"""
+
+import logging
+import re
+from datetime import date
+from io import BytesIO
+
+logger = logging.getLogger(__name__)
+
+_model = None  # lazy-loaded DocTR predictor, see _get_model()
+
+# ---------------------------------------------------------------------------
+# OpenCV / numpy — optional dependency.
+# Imported at module level so the type annotations in _order_points /
+# _four_point_transform don't crash at import time.  If either isn't
+# installed, _HAS_CV2 is False and preprocess_image / _has_glare short-circuit
+# without failing (they return the image / False, same as before).
+# ---------------------------------------------------------------------------
+try:
+    import cv2
+    import numpy as np
+    _HAS_CV2 = True
+except ImportError:  # pragma: no cover
+    cv2 = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
+    _HAS_CV2 = False
+
+# ---------------------------------------------------------------------------
+# ICAO 9303 MRZ helpers
+# ---------------------------------------------------------------------------
+
+# Check-digit weights cycle: 7, 3, 1 (Doc 9303 Part 3 §4.7)
+_MRZ_WEIGHTS = (7, 3, 1)
+
+
+def _mrz_char_value(c: str) -> int:
+    """ICAO 9303 numeric equivalent for a character (0-35).
+    0-9 → face value,  A-Z → 10-35,  '<' → 0."""
+    if c.isdigit():
+        return ord(c) - 48
+    if c.isascii() and c.isupper():
+        return ord(c) - 55
+    return 0  # '<' or anything else
+
+
+def _mrz_check_digit(data: str) -> int:
+    """Compute the ICAO 9303 check digit for *data*.
+
+    Each character is mapped to a value (0-35) via :func:`_mrz_char_value`,
+    weighted by the repeating sequence **7, 3, 1**, summed, then taken
+    modulo 10.  Raises :exc:`ValueError` if *data* is empty.
+    """
+    if not data:
+        raise ValueError("Cannot compute MRZ check digit on empty data")
+    total = 0
+    for i, ch in enumerate(data):
+        total += _mrz_char_value(ch) * _MRZ_WEIGHTS[i % 3]
+    return total % 10
+
+
+def _validate_mrz_checksums(lines: list[str], fmt: str) -> dict[str, bool | int | None]:
+    """Validate MRZ check digits and return a summary dict.
+
+    Returns
+    -------
+    dict
+        ``{"valid": bool, "errors": list[str], "composite": int | None}``
+        where ``errors`` lists human-readable descriptions of each mismatch.
+    """
+    errors: list[str] = []
+    result: dict[str, bool | int | None] = {"valid": True, "errors": errors, "composite": None}
+
+    try:
+        if fmt == "td3" and len(lines) >= 2:
+            line2 = lines[1].ljust(44)[:44]
+            # Passport number (pos 0-8) + check digit (pos 9)
+            doc_num = line2[0:9]
+            doc_check = line2[9]
+            if doc_check != "<" and doc_num.replace("<", ""):
+                actual = _mrz_check_digit(doc_num)
+                if str(actual) != doc_check:
+                    errors.append(f"TD3 passport-number check digit: computed {actual}, printed {doc_check}")
+            # DOB (pos 13-18) + check (pos 19)
+            dob = line2[13:19]
+            dob_check = line2[19]
+            if dob_check != "<":
+                actual = _mrz_check_digit(dob)
+                if str(actual) != dob_check:
+                    errors.append(f"TD3 DOB check digit: computed {actual}, printed {dob_check}")
+            # Expiry (pos 21-26) + check (pos 27)
+            expiry = line2[21:27]
+            exp_check = line2[27]
+            if exp_check != "<":
+                actual = _mrz_check_digit(expiry)
+                if str(actual) != exp_check:
+                    errors.append(f"TD3 expiry check digit: computed {actual}, printed {exp_check}")
+            # Personal number (pos 28-36) + check (pos 37)
+            personal = line2[28:37]
+            pers_check = line2[37]
+            if pers_check != "<" and personal.replace("<", ""):
+                actual = _mrz_check_digit(personal)
+                if str(actual) != pers_check:
+                    errors.append(f"TD3 personal-number check digit: computed {actual}, printed {pers_check}")
+            # Composite (pos 38-43 → computed over specific fields)
+            composite_str = line2[38:43]
+            if composite_str.replace("<", ""):
+                result["composite"] = _mrz_check_digit(composite_str)
+
+        elif fmt == "td1" and len(lines) >= 3:
+            line1 = lines[0].ljust(30)[:30]
+            line2 = lines[1].ljust(30)[:30]
+            # Document number (line1 pos 5-13) + check (line1 pos 14)
+            doc_num = line1[5:14]
+            doc_check = line1[14]
+            if doc_check != "<" and doc_num.replace("<", ""):
+                actual = _mrz_check_digit(doc_num)
+                if str(actual) != doc_check:
+                    errors.append(f"TD1 document-number check digit: computed {actual}, printed {doc_check}")
+            # DOB (line2 pos 0-5) + check (line2 pos 6)
+            dob = line2[0:6]
+            dob_check = line2[6]
+            if dob_check != "<":
+                actual = _mrz_check_digit(dob)
+                if str(actual) != dob_check:
+                    errors.append(f"TD1 DOB check digit: computed {actual}, printed {dob_check}")
+            # Expiry (line2 pos 8-13) + check (line2 pos 14)
+            expiry = line2[8:14]
+            exp_check = line2[14]
+            if exp_check != "<":
+                actual = _mrz_check_digit(expiry)
+                if str(actual) != exp_check:
+                    errors.append(f"TD1 expiry check digit: computed {actual}, printed {exp_check}")
+            # Composite (line2 pos 29)
+            # TD1 composite validates a concatenation of specific fields
+            comp = line2[29]
+            if comp != "<":
+                result["composite"] = int(comp)
+
+        else:
+            errors.append(f"Unknown MRZ format '{fmt}' or insufficient lines")
+
+    except (ValueError, IndexError) as exc:
+        errors.append(f"Check-digit validation error: {exc}")
+
+    result["valid"] = len(errors) == 0
+    return result
+
+
+# ---------------------------------------------------------------------------
+# MRZ detection — locate and classify MRZ blocks in raw OCR output
+# ---------------------------------------------------------------------------
+
+_MRZ_LINE1_TD3 = re.compile(r"P[A-Z<][A-Z]{3}([A-Z<]+)")
+_MRZ_LINE2_TD3 = re.compile(
+    r"([A-Z0-9<]{9})(\d)([A-Z]{3})(\d{6})(\d)([MF<])(\d{6})(\d)([A-Z0-9<]{14})(\d)(\d)"
+)
+
+
+def _clean_mrz_line(raw: str) -> str:
+    """Uppercase, strip, and keep only ICAO 9303 valid chars (A–Z, 0–9, <).
+
+    OCR often introduces stray dots, dashes, spaces, or line-noise
+    characters into MRZ lines — this filter removes them while preserving
+    the positional structure of the original MRZ.  Lines that are mostly
+    MRZ will retain their correct first-N characters after cleaning.
+    """
+    return "".join(
+        c for c in raw.strip().upper()
+        if c.isascii() and (c.isupper() or c.isdigit() or c == "<")
+    )
+
+
+def _is_mrz_like(line: str) -> bool:
+    """Accept a line as MRZ-like if >= 85% of its characters are valid
+    MRZ charset (A–Z, 0–9, <) **and** the line contains at least one ``<``
+    (the ICD 9303 fill character).  The double condition eliminates false
+    positives from all-caps printed text (e.g. ``CARTE NATIONALE D'IDENTITE``)
+    which has no ``<`` and would otherwise match on character ratio alone.
+
+    The 85% threshold is deliberately lenient — it catches lines with minor
+    OCR noise (a stray dash, dot, or space on an otherwise clean MRZ) while
+    still filtering out free-text.  The final MRZ block is *cleaned* by
+    :func:`_clean_mrz_line` before parsing.
+    """
+    if len(line) < 20:
+        return False
+    if "<" not in line:
+        return False
+    valid = sum(1 for c in line if c.isascii() and (c.isupper() or c.isdigit() or c == "<"))
+    return valid / len(line) >= 0.85
+
+
+def _find_mrz_block(raw_text: str) -> dict | None:
+    """Find and classify the MRZ block in OCR output.
+
+    Two-stage pipeline:
+    1. Clean each line with :func:`_clean_mrz_line` (removes OCR noise).
+    2. Classify the best candidate block as TD3 (passport, 2×44) or
+       TD1 (ID card, 3×30) based on line count and length.
+
+    Scans from the bottom of the document because the MRZ always sits at
+    the bottom of the physical page on both passports and ID cards.
+
+    Returns
+    -------
+    dict | None
+        ``{"format": "td1"|"td3", "lines": [str, ...]}`` or ``None``.
+        Lines are cleaned — uppercase, no spaces/non-MRZ chars, but
+        still padded/truncated to format length before positional parsing.
+    """
+    candidates = [
+        _clean_mrz_line(line)
+        for line in raw_text.splitlines()
+        if line.strip()
+    ]
+    mrz_like = [l for l in candidates if _is_mrz_like(l)]
+    if len(mrz_like) < 2:
+        return None
+
+    # --- MRZ is always at the bottom → scan from the end ---
+
+    # TD3 (passport): 2 lines of ~44 chars each
+    if len(mrz_like) >= 2:
+        pair = mrz_like[-2:]
+        if all(38 <= len(l) <= 48 for l in pair):
+            return {"format": "td3", "lines": pair}
+
+    # TD1 (ID card): 3 lines of ~30 chars each
+    if len(mrz_like) >= 3:
+        triple = mrz_like[-3:]
+        if all(26 <= len(l) <= 34 for l in triple):
+            return {"format": "td1", "lines": triple}
+
+    # --- Last resort: find the longest consecutive run of MRZ-like lines ---
+    groups = [[mrz_like[0]]]
+    for i in range(1, len(mrz_like)):
+        prev, curr = len(mrz_like[i - 1]), len(mrz_like[i])
+        if abs(prev - curr) <= 5 and 20 <= curr <= 48:
+            groups[-1].append(mrz_like[i])
+        else:
+            groups.append([mrz_like[i]])
+
+    best = max(groups, key=len)
+    if len(best) >= 2:
+        avg_len = sum(len(l) for l in best) / len(best)
+        guess = "td1" if avg_len <= 35 else "td3"
+        return {"format": guess, "lines": best}
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# MRZ-to-fields parsers
+# ---------------------------------------------------------------------------
+
+
+def _mrz_date_to_iso(yymmdd: str) -> str | None:
+    """MRZ dates are YYMMDD with no century. Heuristic: treat a 2-digit
+    year as 20xx if it's <= (current year + 5) mod 100, else 19xx — this
+    correctly handles expiry dates a few years in the future while still
+    treating old birth years as 19xx. Not bulletproof for edge decades but
+    fine for the realistic range of guest ages/document validity."""
+    if not yymmdd or len(yymmdd) != 6 or not yymmdd.isdigit():
+        return None
+    yy, mm, dd = int(yymmdd[0:2]), int(yymmdd[2:4]), int(yymmdd[4:6])
+    cutoff = (date.today().year + 5) % 100
+    century = 2000 if yy <= cutoff else 1900
+    try:
+        return date(century + yy, mm, dd).isoformat()
+    except ValueError:
+        return None
+
+
+def _parse_td3_fields(lines: list[str]) -> dict:
+    """Parse TD3 MRZ (2 × 44 chars) — passports.
+
+    Line 1: ``P<COUNTRY<<SURNAME<<GIVEN<<...<<<<``
+    Line 2: ``DOC_NUM<CHECK NATION DOB CHECK SEX EXPIRY CHECK PERSONAL CHECK COMP``
+    """
+    fields = {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+    }
+
+    line1 = lines[0].ljust(44)[:44]
+    line2 = lines[1].ljust(44)[:44]
+
+    # --- Line 1: name ---
+    m1 = _MRZ_LINE1_TD3.match(line1)
+    if m1:
+        try:
+            after_country = line1[5:]
+            surname_raw, given_raw = after_country.split("<<", 1)
+            fields["last_name"] = surname_raw.replace("<", " ").strip()
+            fields["first_name"] = given_raw.replace("<", " ").strip()
+        except ValueError:
+            pass
+
+    # --- Line 2: numbers and dates ---
+    m2 = _MRZ_LINE2_TD3.match(line2)
+    if m2:
+        doc_number, _doc_check, nationality, dob, _dob_check, sex, expiry, _exp_check, _personal, _pers_check, _final_check = m2.groups()
+        fields["document_number"] = doc_number.replace("<", "").strip() or None
+        fields["nationality"] = nationality
+        fields["date_of_birth"] = _mrz_date_to_iso(dob)
+        fields["gender"] = {"M": "male", "F": "female"}.get(sex)
+        fields["expiration_date"] = _mrz_date_to_iso(expiry)
+
+    return fields
+
+
+def _parse_td1_fields(lines: list[str]) -> dict:
+    """Parse TD1 MRZ (3 × 30 chars) — national ID cards (Moroccan CNIE, etc.).
+
+    Line 1 (30): ``I<COUNTRY(3) DOC_NUM(9) CHECK(1) PERSONAL_NUM(8) FILL(7)``
+    Line 2 (30): ``DOB(6) CHECK(1) SEX(1) EXPIRY(6) CHECK(1) NAT(3) FILL(11) COMPOSITE(1)``
+    Line 3 (30): ``SURNAME<<GIVEN<<...<<<<``
+
+    Note
+    ----
+    The printed document number on the *front* of a Moroccan CNIE (e.g.
+    ``U1234567``) often differs from the MRZ document number on the *back*
+    (e.g. ``VS199998``). Both are returned — the MRZ value is authoritative
+    for the back side, but the front-printed number is the one guests are
+    familiar with. Cross-field validation lives in the calling code.
+    """
+    fields = {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+    }
+
+    if len(lines) < 3:
+        return fields
+
+    line1 = lines[0].ljust(30)[:30]
+    line2 = lines[1].ljust(30)[:30]
+    line3 = lines[2].ljust(30)[:30]
+
+    # --- Line 1 ---
+    doc_type = line1[0:2]           # "I<" or "ID"
+    issuing_state = line1[2:5]      # "MAR", "FRA", …
+    doc_number = line1[5:14].replace("<", "").strip()
+    # personal_number = line1[15:23].replace("<", "").strip() or None  # stored by issuing state, not returned
+
+    # --- Line 2 ---
+    dob_str = line2[0:6]
+    # dob_check = line2[6]
+    sex = line2[7]
+    expiry_str = line2[8:14]
+    # expiry_check = line2[14]
+    nationality = line2[15:18]
+
+    # --- Line 3: name ---
+    # MRZ standard separates surname and given name with <<.
+    # OCR often drops one <, producing a single < between them.
+    # Use a regex split on any run of 1+ < to handle both cases,
+    # then keep only the first two parts (surname, given name).
+    name_parts = re.split(r"<+", line3, maxsplit=1)
+    if len(name_parts) >= 2:
+        surname_raw = name_parts[0]
+        given_raw = name_parts[1]
+    else:
+        surname_raw = line3
+        given_raw = ""
+
+    fields["first_name"] = given_raw.replace("<", " ").strip() or None
+    fields["last_name"] = surname_raw.replace("<", " ").strip() or None
+    fields["date_of_birth"] = _mrz_date_to_iso(dob_str)
+    fields["gender"] = {"M": "male", "F": "female"}.get(sex, None)
+    fields["nationality"] = nationality if nationality and nationality.isalpha() else None
+    fields["document_number"] = doc_number or None
+    fields["expiration_date"] = _mrz_date_to_iso(expiry_str)
+
+    return fields
+
+
+# ---------------------------------------------------------------------------
+# Document type helpers
+# ---------------------------------------------------------------------------
+
+# Mapping of MRZ issuing-state codes to readable nationality names.
+# ISO 3166-1 alpha-3 codes — only the most common for hotel guests.
+_NATIONALITY_NAMES: dict[str, str] = {
+    "MAR": "Moroccan",
+    "FRA": "French",
+    "DZA": "Algerian",
+    "TUN": "Tunisian",
+    "EGY": "Egyptian",
+    "LBY": "Libyan",
+    "MRT": "Mauritanian",
+    "SEN": "Senegalese",
+    "MLI": "Malian",
+    "CIV": "Ivorian",
+    "GIN": "Guinean",
+    "NGA": "Nigerian",
+    "ZAF": "South African",
+    "GBR": "British",
+    "USA": "American",
+    "CAN": "Canadian",
+    "AUS": "Australian",
+    "DEU": "German",
+    "ESP": "Spanish",
+    "ITA": "Italian",
+    "NLD": "Dutch",
+    "BEL": "Belgian",
+    "CHE": "Swiss",
+    "PRT": "Portuguese",
+    "SWE": "Swedish",
+    "NOR": "Norwegian",
+    "DNK": "Danish",
+    "POL": "Polish",
+    "RUS": "Russian",
+    "TUR": "Turkish",
+    "SAU": "Saudi",
+    "ARE": "Emirati",
+    "QAT": "Qatari",
+    "KWT": "Kuwaiti",
+    "CHN": "Chinese",
+    "JPN": "Japanese",
+    "KOR": "South Korean",
+    "IND": "Indian",
+    "BRA": "Brazilian",
+    "MEX": "Mexican",
+    "ARG": "Argentinian",
+    "OTH": "Other",
+}
+
+
+def _mrz_document_type_label(code: str) -> str:
+    """Human-readable document type from MRZ first-2-chars."""
+    code = code.upper().replace(" ", "<")
+    if code.startswith("P"):
+        return "passport"
+    if code in ("I<", "ID"):
+        return "national_id"
+    if code.startswith("V"):
+        return "visa"
+    return "unknown"
+
+
+# ---------------------------------------------------------------------------
+# OpenCV helpers (preprocessing, glare)
+# ---------------------------------------------------------------------------
+
+
+def warm_model() -> bool:
+    """Pre-load the DocTR model at app startup so the first guest request
+    doesn't pay the 10-30 s cold-start penalty.  Swallows errors gracefully:
+    if the model isn't installed or the download fails the app keeps working
+    — OCR just falls back to empty fields on first use."""
+    global _model
+    if _model is not None:
+        return True
+    try:
+        from doctr.models import ocr_predictor
+    except ImportError:
+        logger.warning("python-doctr not installed — OCR will fall back to empty fields")
+        return False
+    try:
+        _model = ocr_predictor(pretrained=True)
+        logger.info("OCR model loaded successfully (cold start absorbed at startup)")
+        return True
+    except Exception as exc:
+        logger.warning("Failed to pre-warm OCR model at startup — will lazy-load on first use: %s", exc)
+        _model = None
+        return False
+
+
+def _get_model():
+    global _model
+    if _model is not None:
+        return _model
+    try:
+        from doctr.models import ocr_predictor
+    except ImportError as e:
+        raise RuntimeError(
+            "python-doctr is not installed. Run: pip install python-doctr[torch] "
+            "(already listed in backend/requirements.txt)"
+        ) from e
+    _model = ocr_predictor(pretrained=True)
+    return _model
+
+
+def _order_points(pts: np.ndarray) -> np.ndarray:
+    """Returns points ordered [top-left, top-right, bottom-right, bottom-left]."""
+    rect = np.zeros((4, 2), dtype="float32")
+    s = pts.sum(axis=1)
+    rect[0] = pts[np.argmin(s)]
+    rect[2] = pts[np.argmax(s)]
+    diff = np.diff(pts, axis=1)
+    rect[1] = pts[np.argmin(diff)]
+    rect[3] = pts[np.argmax(diff)]
+    return rect
+
+
+def _four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Apply a perspective warp to extract the document quadrilateral."""
+    rect = _order_points(pts)
+    tl, tr, br, bl = rect
+
+    width_a = np.linalg.norm(br - bl)
+    width_b = np.linalg.norm(tr - tl)
+    max_width = max(int(width_a), int(width_b))
+
+    height_a = np.linalg.norm(tr - br)
+    height_b = np.linalg.norm(tl - bl)
+    max_height = max(int(height_a), int(height_b))
+
+    dst = np.array(
+        [[0, 0], [max_width - 1, 0], [max_width - 1, max_height - 1], [0, max_height - 1]],
+        dtype="float32",
+    )
+    matrix = cv2.getPerspectiveTransform(rect, dst)
+    return cv2.warpPerspective(image, matrix, (max_width, max_height))
+
+
+def preprocess_image(image_bytes: bytes) -> bytes:
+    """Detect document corners and apply a perspective warp for OCR.
+
+    Three stages: resize → corner detection + perspective warp → encode.
+    Falls back to original bytes on any failure — must never raise or silently
+    pass a garbled image to OCR (see ~93% real-world detection rate note below).
+
+    1. **Resize** — phone cameras shoot 12+ MP; DocTR doesn't need that much
+       resolution.  Cap the longest edge at 1920 px, preserving aspect ratio.
+       ~2x fewer pixels → ~2x faster inference *and* faster corner detection.
+    2. **Corner detection** — Canny → findContours → approxPolyDP to find the
+       largest 4-point contour.  If found and plausibly large enough to be the
+       document (area ratio > 15% of the frame), apply a perspective warp for
+       a flat, deskewed, top-down crop.
+    3. **Re-encode** as JPEG (quality=92, balancing size vs OCR accuracy).
+
+    References
+    ----------
+    - Standard OpenCV document-scanner pipeline (Canny → contour → warp).
+    - ~93% correct corner detection on structured test sets; always needs a
+      fallback path (return image_bytes) for the other ~7%.
+    """
+    if not _HAS_CV2:
+        return image_bytes
+
+    try:
+        nparr = np.frombuffer(image_bytes, np.uint8)
+        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if img is None:
+            return image_bytes
+    except Exception:
+        return image_bytes
+
+    original = img.copy()
+
+    # --- 1. Resize if too large ---
+    MAX_DIM = 1920
+    scale_factor = 1.0
+    if max(img.shape[0], img.shape[1]) > MAX_DIM:
+        scale_factor = MAX_DIM / max(img.shape[0], img.shape[1])
+        new_w = int(img.shape[1] * scale_factor)
+        new_h = int(img.shape[0] * scale_factor)
+        img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+
+    # --- 2. Corner detection + perspective warp ---
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, 50, 150)
+    edges = cv2.dilate(edges, None, iterations=1)
+
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    contours = sorted(contours, key=cv2.contourArea, reverse=True)[:5]
+
+    doc_contour = None
+    for c in contours:
+        peri = cv2.arcLength(c, True)
+        approx = cv2.approxPolyDP(c, 0.02 * peri, True)
+        if len(approx) == 4:
+            doc_contour = approx
+            break
+
+    if doc_contour is not None:
+        # Compute ratio against the (possibly resized) frame so both terms are
+        # in the same coordinate space — avoids a ~scale² mismatch that would
+        # silently reject every large phone photo.
+        area_ratio = cv2.contourArea(doc_contour) / (img.shape[0] * img.shape[1])
+        if area_ratio >= 0.15:
+            # Scale contour coordinates from resized image space back to the
+            # original full-resolution image so the warp uses correct positions.
+            pts = doc_contour.reshape(4, 2)
+            if scale_factor != 1.0:
+                pts = pts / scale_factor
+            warped = _four_point_transform(original, pts)
+            success, buffer = cv2.imencode(".jpg", warped, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            if success:
+                return buffer.tobytes()
+
+    # --- 3. Fallback: resize + encode original (no corner found or implausible) ---
+    success, buffer = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return buffer.tobytes() if success else image_bytes
+
+
+def _has_glare(image_bytes: bytes) -> bool:
+    """Check if >15% of the image is blown-out white (likely flash glare).
+
+    Not a blocker — just flags it so the frontend confirm screen can show
+    a soft warning.  Runs on the *preprocessed* image (which is already
+    deskewed/cropped if corner detection succeeded), so false positives
+    from non-document background areas are minimised.
+    """
+    if not _HAS_CV2:
+        return False
+    try:
+        np_arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return False
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        v_channel = hsv[:, :, 2]
+        overexposed_ratio = float(np.mean(v_channel > 240))
+        return overexposed_ratio > 0.15
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# OCR engine
+# ---------------------------------------------------------------------------
+
+
+def _run_doctr(image_bytes: bytes) -> str:
+    from doctr.io import DocumentFile
+
+    model = _get_model()
+    doc = DocumentFile.from_images(BytesIO(image_bytes).read())
+    result = model(doc)
+    return result.render()
+
+
+# ---------------------------------------------------------------------------
+# Heuristic fallback parsers (used when no valid MRZ is found)
+# ---------------------------------------------------------------------------
+
+_DATE_PATTERN = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b")
+_CIN_NUMBER_PATTERN = re.compile(r"\b([A-Z]{1,2}\d{5,7})\b")
+
+
+def _parse_passport_fields(raw_text: str) -> dict:
+    """Fallback passport parser — always returns empty fields.
+
+    This is only ever called by :func:`extract_identity_fields` AFTER the
+    MRZ-first check has already been tried and returned no meaningful data.
+    Since a passport's ONLY machine-readable data source is the MRZ (printed
+    text is unreliable), we give up rather than guessing — wrong pre-fills
+    frustrate guests more than empty fields they can type themselves.
+    """
+    return {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+    }
+
+
+def _parse_national_id_fields(raw_text: str) -> dict:
+    """Fallback national-ID parser — regex heuristics for front-of-card
+    photos where no MRZ is visible.
+
+    This is only ever called by :func:`extract_identity_fields` AFTER the
+    MRZ-first check has already been tried and returned no meaningful data,
+    so it does NOT re-attempt MRZ parsing.
+
+    Tuned loosely for Moroccan CIN layout (Arabic + Latin bilingual card,
+    "CIN" or "N°" label near the ID number, DOB usually written as
+    ``DD.MM.YYYY`` or ``DD/MM/YYYY``).
+
+    .. warning::
+       Not validated against a large set of real card scans — test it
+       against real CIN photos before trusting it for guest-facing use.
+       If it misparses, the guest still gets a chance to correct fields
+       on the confirmation screen.
+    """
+    # --- Heuristic path (front-of-card, no MRZ visible) ---
+    fields = {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+    }
+
+    lines = [l.strip() for l in raw_text.splitlines() if l.strip()]
+    if not lines:
+        return fields
+
+    # ---- ID number ----
+    for line in lines:
+        m = _CIN_NUMBER_PATTERN.search(line.upper())
+        if m:
+            fields["document_number"] = m.group(1)
+            break
+
+    # ---- Dates: anchor by finding DOB line first (the date nearest
+    # the top of the card, usually "05/12/1983").
+    dates_found = []
+    dob_line_idx = -1
+    for i, line in enumerate(lines):
+        for m in _DATE_PATTERN.finditer(line):
+            day, month, year = m.groups()
+            try:
+                iso = date(int(year), int(month), int(day)).isoformat()
+                dates_found.append(iso)
+                if dob_line_idx < 0:
+                    dob_line_idx = i
+            except ValueError:
+                continue
+    if dates_found:
+        fields["date_of_birth"] = dates_found[0]
+        if len(dates_found) > 1:
+            fields["expiration_date"] = dates_found[-1]
+
+    # ---- Name: scan upward from the DOB line (reliable anchor).
+    # The Latin name on a CNIE sits on 1-2 lines just ABOVE the DOB:
+    #   EL ALAMI        ← surname
+    #   ZAINEB          ← given name
+    #   Nee le 05/12/1983  ← DOB line
+    #
+    # Arabic text on the CNIE creates OCR noise that looks like Latin text
+    # ("Lbyi laui", "galal").  We filter those out by requiring that the
+    # *original* OCR line (before uppercasing) be fully uppercase — real
+    # printed Latin names on the CNIE are always all-caps, while Arabic
+    # transliteration noise comes through as mixed or lowercase.
+    _SKIP_WORDS = {
+        "ROYAUME", "CARTE", "NATIONALE", "IDENTITE", "SPECIMEN",
+        "NE(E)", "NEE", "NEELE", "LE", "CIN", "N°", "SEXE", "ADRESSE",
+        "VALABLE", "JUSQUAU",
+    }
+    if dob_line_idx > 0:
+        name_preceding: list[list[str]] = []
+        for j in range(dob_line_idx - 1, -1, -1):
+            raw_line = lines[j].strip()
+            cleaned = raw_line.upper()
+            words = cleaned.split()
+            if not words:
+                break
+            if any(c.isdigit() for c in cleaned):
+                break
+            if len(words) > 3:
+                break  # too many words for a name
+            # Skip label/header lines but keep scanning upward
+            if words[0] in _SKIP_WORDS or "ROYAUME" in cleaned or "CARTE" in cleaned:
+                continue
+            # Reject Arabic OCR noise — it's never fully uppercase in output
+            if not raw_line.isupper():
+                break
+            # Discard single-char "words" that are typical Arabic OCR noise
+            if all(len(w) <= 2 for w in words):
+                continue
+            name_preceding.insert(0, words)
+
+        if len(name_preceding) >= 2:
+            # Multi-line: first line = surname, second = given name
+            fields["last_name"] = " ".join(name_preceding[0]).title()
+            fields["first_name"] = " ".join(name_preceding[1]).title()
+        elif len(name_preceding) == 1:
+            words = name_preceding[0]
+            if len(words) >= 2:
+                # SURNAME FIRSTNAME on one line
+                fields["last_name"] = words[0].title()
+                fields["first_name"] = " ".join(words[1:]).title()
+            elif len(words) == 1:
+                fields["last_name"] = words[0].title()
+
+    return fields
+
+
+# ---------------------------------------------------------------------------
+# Confidence level
+# ---------------------------------------------------------------------------
+
+def _compute_confidence(mrz_found: bool, mrz_valid: bool | None, mrz_source: bool) -> str:
+    """Return ``"high"`` / ``"medium"`` / ``"low"`` based on MRZ reliability.
+
+    ``high``   — MRZ found AND all checksums pass (authoritative).
+    ``medium`` — MRZ found BUT at least one checksum failed (OCR noise or
+                 damaged document — show a warning on affected fields).
+    ``low``    — no MRZ available (heuristic fallback — best-effort only).
+    """
+    if mrz_source and mrz_found and mrz_valid:
+        return "high"
+    if mrz_source and mrz_found and mrz_valid is False:
+        return "medium"
+    return "low"
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+
+def extract_identity_fields(image_bytes: bytes, document_type: str = "passport") -> dict:
+    """Extract structured identity fields from a document image.
+
+    Strategy (in order of reliability):
+    1. Preprocess image (deskew / perspective-warp via OpenCV).
+    2. Run DocTR OCR.
+    3. Detect MRZ block (TD3 for passports, TD1 for ID cards).
+    4. Parse MRZ fields (authoritative when available).
+    5. If no valid MRZ, fall back to heuristic text parsing.
+    6. Attach ``raw_text`` and ``glare_detected`` metadata.
+
+    Parameters
+    ----------
+    image_bytes : bytes
+        Raw image file bytes (JPEG/PNG from phone camera).
+    document_type : str
+        ``"passport"`` or ``"national_id"`` — determines which heuristic
+        parser is used when no MRZ is found.
+
+    Returns
+    -------
+    dict
+        Fields with keys: ``first_name``, ``last_name``, ``date_of_birth``,
+        ``nationality``, ``gender``, ``document_number``, ``expiration_date``,
+        ``raw_text``, ``glare_detected``.  Missing/unparseable fields are
+        ``None`` — never raises.
+    """
+    empty = {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+        "raw_text": "",
+        "glare_detected": False,
+        "mrz_source": False,
+        "mrz_found": False,
+        "mrz_valid": None,
+        "mrz_checksum_errors": [],
+        "confidence": "low",
+    }
+
+    preprocessed = preprocess_image(image_bytes)
+
+    # Glare check runs on the preprocessed image — if corner detection
+    # succeeded, glare is checked on the deskewed document itself, not on
+    # background areas.  Non-blocking, informational only.
+    glare_detected = _has_glare(preprocessed)
+
+    try:
+        raw_text = _run_doctr(preprocessed)
+    except Exception as e:  # noqa: BLE001 - OCR failures must never break check-in
+        logger.warning("OCR extraction failed, falling back to empty fields: %s", e)
+        empty["glare_detected"] = glare_detected
+        return empty
+
+    # --- MRZ-first strategy ---
+    block = _find_mrz_block(raw_text)
+
+    if block:
+        if block["format"] == "td3":
+            fields = _parse_td3_fields(block["lines"])
+        elif block["format"] == "td1":
+            fields = _parse_td1_fields(block["lines"])
+        else:
+            fields = None  # unknown format → fallback
+
+        if fields and (fields["last_name"] or fields["document_number"]):
+            # MRZ produced meaningful data — use it (authoritative)
+            checksum_result = _validate_mrz_checksums(block["lines"], block["format"])
+            fields["raw_text"] = raw_text
+            fields["glare_detected"] = glare_detected
+            fields["mrz_source"] = True
+            fields["mrz_found"] = True
+            fields["mrz_valid"] = checksum_result["valid"]
+            fields["mrz_checksum_errors"] = checksum_result["errors"]
+            fields["confidence"] = _compute_confidence(
+                mrz_found=True, mrz_valid=checksum_result["valid"], mrz_source=True
+            )
+            return fields
+
+    # --- Fallback to heuristic parser ---
+    parser = _parse_passport_fields if document_type == "passport" else _parse_national_id_fields
+    fields = parser(raw_text)
+    fields["raw_text"] = raw_text
+    fields["glare_detected"] = glare_detected
+    fields["mrz_source"] = False
+    fields["mrz_found"] = block is not None
+    fields["mrz_valid"] = None
+    fields["mrz_checksum_errors"] = []
+    fields["confidence"] = _compute_confidence(
+        mrz_found=False, mrz_valid=None, mrz_source=False
+    )
+    return fields

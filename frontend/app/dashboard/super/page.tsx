@@ -1,0 +1,314 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { api, SuperResidence, ResetPasswordResult } from "@/lib/api";
+import { Badge, Button, Toast, PageSkeleton } from "@/components/ui";
+
+type ToastType = "success" | "error";
+
+export default function SuperAdminPage() {
+  const [hotels, setHotels] = useState<SuperResidence[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; type: ToastType } | null>(null);
+
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const [resettingId, setResettingId] = useState<string | null>(null);
+  const [resetResults, setResetResults] = useState<{ residenceId: string; results: ResetPasswordResult[] } | null>(null);
+
+  const [showCreate, setShowCreate] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [createEmail, setCreateEmail] = useState("");
+  const [createFullName, setCreateFullName] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    api
+      .listResidences()
+      .then((res) => setHotels(res.hotels))
+      .catch(() => setError("Impossible de charger les hôtels"))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(load, [load]);
+
+  async function handleToggle(residenceId: string, currentActive: boolean) {
+    setTogglingId(residenceId);
+    setError(null);
+    try {
+      const res = await api.toggleResidenceService(residenceId, !currentActive);
+      setHotels((prev) => prev.map((h) => (h.id === residenceId ? { ...h, is_active: res.is_active } : h)));
+      setToast({ msg: `Service ${res.is_active ? "activé" : "désactivé"} pour ${res.residence_name}`, type: "success" });
+    } catch {
+      setToast({ msg: "Échec du changement de statut", type: "error" });
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  async function handleResetPassword(residenceId: string) {
+    setResettingId(residenceId);
+    setResetResults(null);
+    try {
+      const results = await api.resetAdminPassword(residenceId);
+      setResetResults({ residenceId, results });
+      const sent = results.filter((r) => r.email_sent).length;
+      const failed = results.filter((r) => !r.email_sent).length;
+      if (failed === 0) {
+        setToast({ msg: `Email de réinitialisation envoyé à ${sent} admin(s)`, type: "success" });
+      } else {
+        setToast({ msg: `${sent} email(s) envoyés, ${failed} échec(s)`, type: failed > 0 ? "error" : "success" });
+      }
+    } catch {
+      setToast({ msg: "Échec de la réinitialisation du mot de passe", type: "error" });
+    } finally {
+      setResettingId(null);
+    }
+  }
+
+  async function handleCreateResidence(e: React.FormEvent) {
+    e.preventDefault();
+    if (!createName.trim() || !createEmail.trim() || !createFullName.trim()) return;
+    setCreating(true);
+    try {
+      await api.createResidenceWithAdmin({
+        residence_name: createName.trim(),
+        admin_email: createEmail.trim(),
+        admin_full_name: createFullName.trim(),
+      });
+      setToast({ msg: `Hôtel "${createName}" créé — invitation envoyée à ${createEmail}`, type: "success" });
+      setShowCreate(false);
+      setCreateName("");
+      setCreateEmail("");
+      setCreateFullName("");
+      load();
+    } catch {
+      setToast({ msg: "Échec de la création de l'hôtel", type: "error" });
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function fmtDate(iso: string) {
+    return new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+  }
+
+  const activeCount = residences.filter((h) => h.is_active).length;
+
+  return (
+    <div className="max-w-5xl animate-reveal space-y-6">
+      {toast && <Toast message={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
+
+      {/* Header */}
+      <div className="flex items-start justify-between">
+        <div>
+          <h1 className="text-2xl lg:text-3xl font-display italic text-ink tracking-tight">
+            Super Admin
+          </h1>
+          <p className="concierge-label mt-1">
+            {residences.length} hôtel{residences.length !== 1 ? "s" : ""} · {activeCount} actif{activeCount !== 1 ? "s" : ""}
+            {residences.length - activeCount > 0 && ` · ${residences.length - activeCount} désactivé${residences.length - activeCount !== 1 ? "s" : ""}`}
+          </p>
+        </div>
+        <Button
+          icon={
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
+          }
+          onClick={() => setShowCreate(true)}
+        >
+          Nouvel hôtel
+        </Button>
+      </div>
+
+      {/* Stats */}
+      {!loading && !error && residences.length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+          <div className="bg-linen rounded-seal shadow-card p-5 card-hover border border-stone/70">
+            <p className="text-2xl lg:text-3xl font-display text-ink tracking-tight">{residences.length}</p>
+            <p className="concierge-label mt-1">Total hôtels</p>
+          </div>
+          <div className="bg-linen rounded-seal shadow-card p-5 card-hover border border-stone/70">
+            <p className="text-2xl lg:text-3xl font-display text-ink tracking-tight">{activeCount}</p>
+            <p className="concierge-label mt-1">Actifs</p>
+          </div>
+          <div className="bg-linen rounded-seal shadow-card p-5 card-hover border border-stone/70">
+            <p className="text-2xl lg:text-3xl font-display text-ink tracking-tight">{residences.length - activeCount}</p>
+            <p className="concierge-label mt-1">Désactivés</p>
+          </div>
+        </div>
+      )}
+
+      {/* Error */}
+      {error && (
+        <div className="flex items-center gap-2 bg-clay-mist border border-clay/20 rounded-seal-sm px-4 py-3 text-sm text-clay-dark">
+          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+          </svg>
+          {error}
+        </div>
+      )}
+
+      {/* Create hotel modal */}
+      {showCreate && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
+          <div className="bg-linen rounded-seal p-6 w-full max-w-md shadow-elevated border border-stone/70">
+            <div className="seal-ring w-10 h-10 mb-3">
+              <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
+              </svg>
+            </div>
+            <h2 className="text-lg font-semibold text-ink mb-4">Créer un hôtel + premier admin</h2>
+            <form onSubmit={handleCreateHotel} className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Nom de l&apos;hôtel *</span>
+                <input
+                  value={createName}
+                  onChange={(e) => setCreateName(e.target.value)}
+                  placeholder="Riad Al Fassia"
+                  required
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Email admin *</span>
+                <input
+                  type="email"
+                  value={createEmail}
+                  onChange={(e) => setCreateEmail(e.target.value)}
+                  placeholder="admin@riad.com"
+                  required
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Nom complet de l&apos;admin *</span>
+                <input
+                  value={createFullName}
+                  onChange={(e) => setCreateFullName(e.target.value)}
+                  placeholder="Ahmed Benali"
+                  required
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                />
+              </label>
+              <div className="flex justify-end gap-2 mt-2">
+                <Button variant="secondary" onClick={() => setShowCreate(false)}>Annuler</Button>
+                <Button type="submit" loading={creating}>Créer</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Password reset detail modal */}
+      {resetResults && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
+          <div className="bg-linen rounded-seal p-6 w-full max-w-md shadow-elevated border border-stone/70">
+            <div className="seal-ring w-10 h-10 mb-3">
+              <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
+              </svg>
+            </div>
+            <h2 className="text-lg font-semibold text-ink mb-3">Résultats de la réinitialisation</h2>
+            <div className="flex flex-col gap-2 text-sm">
+              {resetResults.results.map((r) => (
+                <div key={r.user_id} className="flex items-center justify-between border-b border-stone/60 pb-2">
+                  <span className="text-ink/60">{r.email || "(email introuvable)"}</span>
+                  {r.email_sent ? (
+                    <span className="text-verde font-medium">✓ Email envoyé</span>
+                  ) : (
+                    <span className="text-clay font-medium">✗ Échec</span>
+                  )}
+                </div>
+              ))}
+            </div>
+            <Button variant="secondary" onClick={() => setResetResults(null)} className="mt-4">
+              Fermer
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Hotel list */}
+      <div className="space-y-3">
+        {loading ? (
+          <PageSkeleton header={false} stats={false} list={true} />
+        ) : residences.length === 0 ? (
+          <div className="bg-linen rounded-seal shadow-card p-10 text-center border border-stone/70">
+            <div className="seal-ring w-16 h-16 mx-auto mb-4">
+              <svg className="w-8 h-8 text-brass/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
+              </svg>
+            </div>
+            <p className="text-ink/70 text-sm font-medium">Aucun hôtel</p>
+            <p className="text-ink/40 text-xs mt-1">Créez votre premier hôtel pour commencer.</p>
+          </div>
+        ) : (
+          residences.map((hotel, idx) => (
+            <div
+              key={hotel.id}
+              className="bg-linen rounded-seal shadow-card p-4 card-hover border border-stone/70"
+              style={{ animation: `rise 0.3s ease-out ${idx * 40}ms both` }}
+            >
+              <div className="flex items-center gap-4">
+                {/* Logo */}
+                {hotel.logo_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={hotel.logo_url} alt="" className="w-10 h-10 rounded-seal-sm object-contain border border-stone/70 shrink-0" />
+                ) : (
+                  <div className="w-10 h-10 rounded-seal-sm bg-brass/10 flex items-center justify-center text-brass shrink-0">
+                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
+                    </svg>
+                  </div>
+                )}
+
+                {/* Info */}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="font-medium text-sm text-ink truncate">{hotel.name}</p>
+                    <Badge variant={hotel.is_active ? "success" : "error"} dot size="sm">
+                      {hotel.is_active ? "Actif" : "Désactivé"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-ink/40 mt-0.5">
+                    {hotel.admin_count} admin{hotel.admin_count !== 1 ? "s" : ""} ·{" "}
+                    {hotel.room_count} chambre{hotel.room_count !== 1 ? "s" : ""} ·{" "}
+                    {hotel.checkin_count_24h} arrivée{hotel.checkin_count_24h !== 1 ? "s" : ""} aujourd&apos;hui ·{" "}
+                    Créé le {fmtDate(hotel.created_at)}
+                  </p>
+                </div>
+
+                {/* Actions */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    variant={hotel.is_active ? "danger" : "secondary"}
+                    size="sm"
+                    onClick={() => handleToggle(hotel.id, hotel.is_active)}
+                    disabled={togglingId === hotel.id}
+                    loading={togglingId === hotel.id}
+                  >
+                    {hotel.is_active ? "Désactiver" : "Activer"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleResetPassword(hotel.id)}
+                    disabled={resettingId === hotel.id}
+                    loading={resettingId === hotel.id}
+                  >
+                    Réinit. mot de passe
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

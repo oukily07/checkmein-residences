@@ -1,0 +1,130 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-bg: #EDE6D6;
+    --color-card: #F8F5EC;
+    --color-ink: #171410;
+  }
+
+  * {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: #171410;
+  }
+
+  ::selection {
+    background-color: rgba(164, 124, 43, 0.2);
+    color: #171410;
+  }
+
+  /* ---------- Form elements ---------- */
+  input,
+  select,
+  textarea {
+    @apply bg-linen border border-stone-dark/40 transition-all duration-200;
+    @apply focus:border-brass focus:ring-2 focus:ring-brass/15 focus:outline-none;
+    @apply placeholder:text-ink/25;
+  }
+
+  /* Checkbox / radio */
+  input[type="checkbox"],
+  input[type="radio"] {
+    @apply accent-brass;
+  }
+
+  /* ---------- Subtle scrollbar ---------- */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-ink/10 rounded-full hover:bg-ink/20;
+  }
+}
+
+@layer components {
+  /* ---------- Shimmer skeleton ---------- */
+  .shimmer-bg {
+    background: linear-gradient(
+      90deg,
+      #EDE6D6 25%,
+      #F8F5EC 50%,
+      #EDE6D6 75%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 2.5s ease-in-out infinite;
+  }
+
+  /* ---------- Glass ---------- */
+  .glass {
+    @apply bg-linen/80 backdrop-blur-xl border border-stone/60;
+  }
+
+  /* ---------- Card hover ---------- */
+  .card-hover {
+    @apply transition-all duration-300;
+  }
+  .card-hover:hover {
+    @apply shadow-elevated -translate-y-0.5;
+  }
+
+  /* ---------- Wax seal decorative stamp ---------- */
+  .seal-stamp {
+    @apply relative;
+  }
+  .seal-stamp::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: inherit;
+    border: 1.5px solid rgba(164, 124, 43, 0.15);
+    pointer-events: none;
+  }
+
+  .seal-ring {
+    @apply w-12 h-12 rounded-full flex items-center justify-center;
+    background: linear-gradient(135deg, rgba(164,124,43,0.08) 0%, rgba(164,124,43,0.02) 100%);
+    border: 1.5px solid rgba(164,124,43,0.12);
+  }
+
+  /* ---------- Concierge mono label ---------- */
+  .concierge-label {
+    @apply font-mono text-xs tracking-wider uppercase text-ink/40;
+  }
+
+  /* ---------- Step stagger ---------- */
+  .animate-stagger > * {
+    opacity: 0;
+    animation: reveal 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .animate-stagger > *:nth-child(1) { animation-delay: 0ms; }
+  .animate-stagger > *:nth-child(2) { animation-delay: 80ms; }
+  .animate-stagger > *:nth-child(3) { animation-delay: 160ms; }
+  .animate-stagger > *:nth-child(4) { animation-delay: 240ms; }
+  .animate-stagger > *:nth-child(5) { animation-delay: 320ms; }
+  .animate-stagger > *:nth-child(6) { animation-delay: 400ms; }
+  .animate-stagger > *:nth-child(7) { animation-delay: 480ms; }
+  .animate-stagger > *:nth-child(8) { animation-delay: 560ms; }
+
+  /* ---------- Decorative divider ---------- */
+  .divider-wax {
+    @apply relative flex items-center justify-center;
+  }
+  .divider-wax::before {
+    content: '';
+    @apply absolute left-0 right-0 h-px bg-brass/10;
+  }
+  .divider-wax-dot {
+    @apply relative z-10 w-2 h-2 rounded-full bg-brass/30;
+  }
+}

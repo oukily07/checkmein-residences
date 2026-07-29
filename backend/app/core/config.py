@@ -1,0 +1,64 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    PROJECT_NAME: str = "ResidencesSalamanca"
+    API_V1_PREFIX: str = "/api/v1"
+
+    # SQLAlchemy talks to the pooled connection at runtime.
+    DATABASE_URL: str
+    # Alembic must use the direct connection — pgbouncer transaction-mode
+    # pooling breaks CONCURRENTLY / DO $$ blocks. See alembic/env.py.
+    DATABASE_URL_MIGRATIONS: str
+
+    SUPABASE_URL: str
+    SUPABASE_SERVICE_ROLE_KEY: str
+    SUPABASE_ANON_KEY: str
+    SUPABASE_JWT_SECRET: str
+
+    SUPABASE_BUCKET_IDENTITY: str = "identity-documents"
+    SUPABASE_BUCKET_SIGNATURES: str = "signatures"
+    SUPABASE_BUCKET_LOGOS: str = "residence-logos"
+
+    FRONTEND_URL: str = "http://localhost:3000"
+
+    # --- Infobip WhatsApp Messaging ---
+    INFOBIP_BASE_URL: str | None = None  # e.g. "https://xxxx.api.infobip.com"
+    INFOBIP_API_KEY: str | None = None
+    INFOBIP_SENDER_ID: str | None = None  # WhatsApp Business number (E.164 format)
+    INFOBIP_BOOKING_TEMPLATE_NAME: str | None = None  # e.g. "booking_welcome"
+    # Shared secret configured as a custom header on the Infobip webhook
+    # subscription (Infobip has no HMAC body-signing for these webhooks —
+    # their own docs recommend securing the endpoint via an authorization
+    # header instead). We check this on every inbound/delivery webhook call.
+    # Set the same value in the Infobip portal's webhook config as e.g.
+    # `X-Webhook-Secret: <this value>`.
+    INFOBIP_WEBHOOK_SECRET: str | None = None
+
+    # --- Resend Email (CANAL PRINCIPAL) ---
+    # Canal d'envoi principal des liens de réservation (le client a choisi
+    # l'email via Resend plutôt que WhatsApp/Infobip).
+    # Obtenir une clé API sur https://resend.com
+    RESEND_API_KEY: str | None = None
+    # L'email expéditeur DOIT être vérifié dans le dashboard Resend.
+    # En développement, utiliser une adresse vérifiée (par défaut
+    # "onboarding@resend.dev" mais elle n'envoie qu'au propriétaire du compte).
+    RESEND_FROM_EMAIL: str = "noreply@salamanca-habitat.com"
+    RESEND_FROM_NAME: str = "Résidences Salamanca"
+
+    # --- Rate limiting (public, unauthenticated guest endpoints) ---
+    RATE_LIMIT_CHECKIN_START: str = "5/minute"
+    RATE_LIMIT_CHECKIN_IDENTITY: str = "10/minute"
+
+    # --- Booking link lifetime ---
+    # Le lien de réservation expire après cette durée fixe depuis sa création.
+    # Comme il n'y a pas de dates de séjour (horaires fixes par appartement),
+    # on utilise une fenêtre coulissante configurable — suffisamment longue
+    # pour couvrir un séjour type en location courte durée (7 jours par défaut).
+    # Décompté depuis CheckIn.created_at, pas depuis une date de check-out.
+    RESERVATION_LINK_VALIDITY_DAYS: int = 7
+
+
+settings = Settings()

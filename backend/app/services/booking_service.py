@@ -1,0 +1,368 @@
+"""Service de création et gestion des réservations (nouveau flux hôte).
+
+Dans le contexte résidence meublée Salamanca, c'est l'hôte qui crée la
+réservation depuis son dashboard (POST /reservations) — le guest ne fait que
+recevoir un lien par email (Resend, canal principal) et l'ouvrir.
+
+Ce service remplace l'ancien `start_checkin` déclenché par scan QR.
+
+RÉFÉRENCE CLIENT (réponses Salamanca) :
+- Canal principal = email via Resend (pas WhatsApp)
+- guest_name + guest_email obligatoires
+- Pas de dates de séjour par réservation (horaires fixes par appartement)
+- Une seule pièce d'identité par réservation
+- Lien valide durée fixe depuis created_at (RESERVATION_LINK_VALIDITY_DAYS)
+"""
+
+import logging
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.models.checkin import CheckIn, CheckInStatus
+from app.models.guest import Guest
+from app.schemas.checkin import BookingCreateInput
+from app.services import email_service, messaging_service
+
+logger = logging.getLogger(__name__)
+
+# Statuts qui représentent une réservation "active" sur un appartement.
+# Une même room peut avoir plusieurs réservations COMPLETED dans le temps.
+_BOOKING_ACTIVE_STATUSES = (
+    CheckInStatus.PENDING,
+    CheckInStatus.LINK_SENT,
+    CheckInStatus.LINK_OPENED,
+    CheckInStatus.IDENTITY_VERIFIED,
+    CheckInStatus.SIGNED,
+)
+
+
+class DuplicateBookingError(Exception):
+    """Une réservation active existe déjà sur cet appartement dans la fenêtre de validité."""
+
+
+class BookingNotFoundError(Exception):
+    """Réservation introuvable."""
+
+
+class BookingLinkExpiredError(Exception):
+    """Le lien de la réservation a expiré."""
+
+
+class BookingSendError(Exception):
+    """Échec de l'envoi de l'email (canal principal)."""
+
+
+# ---- Utilitaires de vérification de conflit ----
+
+# Durée de la fenêtre glissante pour le conflit de réservation.
+# On utilise la même durée que la validité du lien, mais on pourrait
+# la rendre indépendante si besoin.
+_VALIDITY_WINDOW = timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS)
+
+
+def has_conflicting_booking(
+    db: Session,
+    residence_id: uuid.UUID,
+    room_id: uuid.UUID,
+    exclude_booking_id: uuid.UUID | None = None,
+) -> CheckIn | None:
+    """Vérifie s'il existe une réservation active sur un appartement.
+
+    Comme il n'y a pas de dates de séjour par réservation, on utilise une
+    fenêtre de temps glissante : toute réservation active créée dans les
+    ``RESERVATION_LINK_VALIDITY_DAYS`` jours est considérée comme conflictuelle.
+
+    Ça évite de créer deux réservations pour le même appartement pendant
+    une période où le premier client est toujours susceptible d'utiliser
+    le logement. Après expiration de la fenêtre, le prochain client peut
+    réserver normalement.
+    """
+    cutoff = datetime.now(timezone.utc) - _VALIDITY_WINDOW
+
+    query = db.query(CheckIn).filter(
+        CheckIn.residence_id == residence_id,
+        CheckIn.room_id == room_id,
+        CheckIn.status.in_(_BOOKING_ACTIVE_STATUSES),
+        CheckIn.created_at >= cutoff,
+    )
+    if exclude_booking_id:
+        query = query.filter(CheckIn.id != exclude_booking_id)
+    return query.first()
+
+
+def is_booking_link_expired(checkin: CheckIn) -> bool:
+    """Vérifie si le lien de la réservation a expiré.
+
+    Logique Salamanca (horaires fixes, pas de dates de séjour) :
+    - Une réservation COMPLETED n'expire jamais (le client peut reconsulter
+      ses infos — wifi, adresse, code)
+    - Sinon : le lien expire ``RESERVATION_LINK_VALIDITY_DAYS`` jours
+      après sa création
+    - Une réservation CANCELLED est toujours expirée
+    """
+    if checkin.status in (CheckInStatus.COMPLETED, CheckInStatus.CANCELLED):
+        return False if checkin.status == CheckInStatus.COMPLETED else True
+
+    now = datetime.now(timezone.utc)
+    age = now - checkin.created_at
+    return age > _VALIDITY_WINDOW
+
+
+def _generate_link_token(length: int = 24) -> str:
+    """Génère un token unique et non-guessable pour le lien client."""
+    return secrets.token_urlsafe(length)
+
+
+# ---- Fonction principale : création de réservation ----
+
+
+def create_booking(
+    db: Session,
+    residence_id: uuid.UUID,
+    staff_id: uuid.UUID | None,
+    payload: BookingCreateInput,
+) -> CheckIn:
+    """Crée une réservation déclenchée par l'hôte.
+
+    Dans une seule opération :
+    1. Vérifie les conflits de réservation (fenêtre glissante)
+    2. Crée ou réutilise le Guest
+    3. Crée le CheckIn avec les infos fournies par l'hôte
+    4. Génère un link_token unique pour le lien client
+    5. Envoie le lien par EMAIL via Resend (canal principal)
+
+    Returns:
+        Le CheckIn créé (statut LINK_SENT ou PENDING selon l'envoi email).
+    """
+    # 1. Vérifier les conflits (fenêtre glissante, pas de dates)
+    conflicting = has_conflicting_booking(
+        db, residence_id, payload.room_id,
+    )
+    if conflicting:
+        msg = "L'appartement a déjà une réservation active en cours"
+        raise DuplicateBookingError(msg)
+
+    # 2. Créer ou réutiliser le guest (par téléphone)
+    guest = (
+        db.query(Guest)
+        .filter(Guest.residence_id == residence_id, Guest.phone == payload.guest_phone)
+        .first()
+    )
+    if not guest:
+        guest = Guest(
+            residence_id=residence_id,
+            phone=payload.guest_phone,
+            email=payload.guest_email,
+            first_name=payload.guest_name,  # rempli par l'hôte, personnalise l'email
+        )
+        db.add(guest)
+        db.flush()
+    else:
+        # Mettre à jour les infos si fournies
+        if payload.guest_email and not guest.email:
+            guest.email = payload.guest_email
+        if payload.guest_name and not guest.first_name:
+            guest.first_name = payload.guest_name
+
+    # 3. Créer le CheckIn (réservation)
+    link_token = _generate_link_token()
+    checkin = CheckIn(
+        residence_id=residence_id,
+        room_id=payload.room_id,
+        guest_id=guest.id,
+        created_by_staff_id=staff_id,
+        number_of_guests=payload.number_of_guests,
+        status=CheckInStatus.PENDING,
+        access_code=payload.access_code,
+        guest_phone=payload.guest_phone,
+        guest_email=payload.guest_email,
+        link_token=link_token,
+    )
+    db.add(checkin)
+    db.flush()
+
+    # 4. Envoyer le lien par EMAIL (canal principal — Resend)
+    try:
+        _send_booking_link_email(db, checkin, guest)
+        checkin.status = CheckInStatus.LINK_SENT
+        checkin.sent_at = datetime.now(timezone.utc)
+        checkin.delivery_status = "email_sent"
+    except Exception as email_err:
+        logger.warning(
+            "Email failed for checkin=%s room=%s: %s",
+            checkin.id, payload.room_id, email_err,
+        )
+        checkin.delivery_status = "email_failed"
+
+    db.commit()
+    db.refresh(checkin)
+    return checkin
+
+
+def _send_booking_link_email(
+    db: Session,
+    checkin: CheckIn,
+    guest: Guest,
+) -> None:
+    """Envoie le lien de réservation par EMAIL via Resend (canal principal).
+
+    L'email est le canal choisi par le client (cf. réponses Salamanca §7).
+    Contient le lien sécurisé, le nom de l'appartement, et les infos de
+    base. Le code d'accès n'est PAS inclus dans l'email car le client
+    veut qu'il soit visible seulement après scan de la pièce d'identité
+    sur la page d'accueil (réponse Salamanca §5).
+    """
+    email_to = checkin.guest_email or guest.email
+    if not email_to:
+        raise BookingSendError("Guest has no email address")
+
+    booking_url = f"{settings.FRONTEND_URL}/r/{checkin.link_token}"
+    guest_name = guest.first_name or "Cher voyageur"
+
+    email_service.send_booking_link_email(
+        to_email=email_to,
+        booking_url=booking_url,
+        guest_name=guest_name,
+        residence_name=None,  # will use default from settings
+        access_code=None,  # access code is hidden until ID verification on the client page
+    )
+
+    logger.info(
+        "Booking link email sent for checkin=%s to %s",
+        checkin.id, email_to,
+    )
+
+
+# ---- Cycle de vie : renvoyer, modifier, annuler ----
+
+
+def resend_booking_link(
+    db: Session,
+    residence_id: uuid.UUID,
+    booking_id: uuid.UUID,
+) -> CheckIn:
+    """Renvoyer le lien de réservation par email (Resend).
+
+    Utile si le client n'a pas reçu l'email (spam, mauvaise adresse, etc.).
+    """
+    checkin = db.query(CheckIn).filter(
+        CheckIn.id == booking_id,
+        CheckIn.residence_id == residence_id,
+    ).first()
+    if not checkin:
+        raise BookingNotFoundError("Réservation introuvable")
+
+    if checkin.status == CheckInStatus.CANCELLED:
+        raise ValueError("Impossible de renvoyer le lien d'une réservation annulée")
+
+    if checkin.status == CheckInStatus.COMPLETED:
+        raise ValueError("Réservation déjà complétée")
+
+    guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+    if not guest:
+        raise BookingNotFoundError("Client introuvable")
+
+    # Ré-envoyer par email
+    try:
+        _send_booking_link_email(db, checkin, guest)
+        checkin.status = CheckInStatus.LINK_SENT
+        checkin.sent_at = datetime.now(timezone.utc)
+        checkin.delivery_status = "email_resent"
+    except Exception as e:
+        checkin.delivery_status = "email_failed"
+        raise BookingSendError(f"L'envoi par email a échoué : {e}") from e
+
+    db.commit()
+    db.refresh(checkin)
+    return checkin
+
+
+def update_booking(
+    db: Session,
+    residence_id: uuid.UUID,
+    booking_id: uuid.UUID,
+    *,
+    guest_phone: str | None = None,
+    guest_email: str | None = None,
+    guest_name: str | None = None,
+    access_code: str | None = None,
+    number_of_guests: int | None = None,
+) -> CheckIn:
+    """Modifier une réservation existante (avant complétion)."""
+    checkin = db.query(CheckIn).filter(
+        CheckIn.id == booking_id,
+        CheckIn.residence_id == residence_id,
+    ).first()
+    if not checkin:
+        raise BookingNotFoundError("Réservation introuvable")
+
+    if checkin.status in (CheckInStatus.COMPLETED, CheckInStatus.CANCELLED):
+        raise ValueError("Impossible de modifier une réservation terminée ou annulée")
+
+    # Mise à jour des champs
+    if guest_phone is not None:
+        checkin.guest_phone = guest_phone
+        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+        if guest:
+            guest.phone = guest_phone
+    if guest_email is not None:
+        checkin.guest_email = guest_email
+        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+        if guest:
+            guest.email = guest_email
+    if guest_name is not None:
+        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+        if guest:
+            guest.first_name = guest_name
+    if access_code is not None:
+        checkin.access_code = access_code
+    if number_of_guests is not None:
+        checkin.number_of_guests = number_of_guests
+
+    db.commit()
+    db.refresh(checkin)
+    return checkin
+
+
+def cancel_booking(
+    db: Session,
+    residence_id: uuid.UUID,
+    booking_id: uuid.UUID,
+) -> CheckIn:
+    """Annuler une réservation et invalider son lien."""
+    checkin = db.query(CheckIn).filter(
+        CheckIn.id == booking_id,
+        CheckIn.residence_id == residence_id,
+    ).first()
+    if not checkin:
+        raise BookingNotFoundError("Réservation introuvable")
+
+    if checkin.status == CheckInStatus.COMPLETED:
+        raise ValueError("Impossible d'annuler une réservation déjà complétée")
+
+    checkin.status = CheckInStatus.CANCELLED
+    checkin.link_token = None  # invalide le lien
+    db.commit()
+    db.refresh(checkin)
+    return checkin
+
+
+def get_booking_for_guest(
+    db: Session,
+    link_token: str,
+) -> CheckIn | None:
+    """Récupère une réservation par son link_token (page client publique)."""
+    checkin = (
+        db.query(CheckIn)
+        .filter(CheckIn.link_token == link_token)
+        .first()
+    )
+    if not checkin:
+        return None
+    if is_booking_link_expired(checkin):
+        return None
+    return checkin
