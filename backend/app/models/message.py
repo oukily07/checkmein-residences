@@ -32,7 +32,7 @@ class ThreadStatus(str, enum.Enum):
 class MessageDirection(str, enum.Enum):
     """Direction of a message relative to the residence."""
 
-    INBOUND = "inbound"  # Guest -> Hotel
+    INBOUND = "inbound"  # Guest -> Residence
     OUTBOUND = "outbound"  # Residence -> Guest
 
 
@@ -63,7 +63,7 @@ class MessageType(str, enum.Enum):
 class MessageThread(UUIDPKMixin, TimestampMixin, Base):
     """A conversation thread between a residence and a guest.
 
-    Each thread is scoped to a single hotel and guest, grouped by channel.
+    Each thread is scoped to a single residence and guest, grouped by channel.
     Multiple threads can exist for the same guest across different channels.
     """
 
@@ -96,10 +96,10 @@ class MessageThread(UUIDPKMixin, TimestampMixin, Base):
         "Message", back_populates="thread", cascade="all, delete-orphan", lazy="dynamic"
     )
 
-    # Ensure one thread per hotel+guest+channel+contact
+    # Ensure one thread per residence+guest+channel+contact
     __table_args__ = (
-        UniqueConstraint("residence_id", "guest_id", "channel", "external_contact_id", name="uq_thread_hotel_guest_channel"),
-        Index("ix_thread_hotel_status_updated", "residence_id", "status", "updated_at"),
+        UniqueConstraint("residence_id", "guest_id", "channel", "external_contact_id", name="uq_thread_residence_guest_channel"),
+        Index("ix_thread_residence_status_updated", "residence_id", "status", "updated_at"),
     )
 
 

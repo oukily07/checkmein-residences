@@ -4,7 +4,7 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 
 function IconCorners() {
   return (
-    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
+    <svg aria-hidden="true" viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
       <rect x="4" y="8" width="40" height="32" rx="3" className="text-stone-dark/40" />
       <path d="M8 18v-2a4 4 0 0 1 4-4h2" className="text-brass" strokeLinecap="round" />
       <path d="M40 18v-2a4 4 0 0 0-4-4h-2" className="text-brass" strokeLinecap="round" />
@@ -21,7 +21,7 @@ function IconCorners() {
 
 function IconFlat() {
   return (
-    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
+    <svg aria-hidden="true" viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
       <g className="text-clay/60" opacity={0.6}>
         <polygon points="18,30 28,20 36,24 26,34" />
         <line x1="22" y1="26" x2="30" y2="34" strokeLinecap="round" />
@@ -37,7 +37,7 @@ function IconFlat() {
 
 function IconLight() {
   return (
-    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
+    <svg aria-hidden="true" viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
       <g className="text-clay/60" opacity={0.6}>
         <rect x="6" y="26" width="16" height="12" rx="1.5" />
         <path d="M8 28 Q10 27 12 29 Q14 31 16 30 Q18 29 20 30" className="text-clay/40" strokeWidth={1.5} />
@@ -54,7 +54,7 @@ function IconLight() {
 
 function IconSteady() {
   return (
-    <svg viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
+    <svg aria-hidden="true" viewBox="0 0 48 48" className="w-10 h-10" fill="none" stroke="currentColor" strokeWidth={2}>
       <g className="text-clay/60" opacity={0.6}>
         <rect x="4" y="24" width="16" height="14" rx="2" className="text-clay/40" strokeDasharray="2 2" />
         <line x1="10" y1="29" x2="14" y2="33" strokeLinecap="round" />

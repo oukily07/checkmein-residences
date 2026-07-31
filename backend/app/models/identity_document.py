@@ -23,6 +23,11 @@ class IdentityDocument(UUIDPKMixin, TimestampMixin, Base):
     document_type: Mapped[DocumentType] = mapped_column(Enum(DocumentType, values_callable=lambda x: [e.value for e in x]), nullable=False)
     image_path: Mapped[str] = mapped_column(String(1024), nullable=False)  # Supabase Storage path, sign via storage_service.get_signed_url()
 
+    side: Mapped[str] = mapped_column(String(10), nullable=False, default="front")
+    """Face du document : ``"front"`` (recto), ``"back"`` (verso), ou
+    ``"single"`` (passeport / une seule face). Permet le support recto/verso
+    pour les cartes nationales (CNIE marocaine — MRZ au verso)."""
+
     document_number: Mapped[str | None] = mapped_column(String(100))
     expiration_date: Mapped[str | None] = mapped_column(String(20))
 

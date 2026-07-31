@@ -80,3 +80,9 @@ class CheckIn(UUIDPKMixin, TimestampMixin, Base):
     delivery_status: Mapped[str | None] = mapped_column(String(50))
     """Statut de livraison du message WhatsApp : 'sent', 'delivered', 'failed'.
     Mis à jour par le webhook Infobip."""
+
+    language: Mapped[str | None] = mapped_column(String(10))
+    """Langue choisie par le client sur sa page (fr/en/es/de/ar). Capturée
+    quand le client ouvre son lien (`?lang=` sur resolve_booking_link) et
+    utilisée pour envoyer les emails (rappel, confirmation) dans sa langue.
+    None → les emails tombent en français (langue par défaut)."""

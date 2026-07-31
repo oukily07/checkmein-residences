@@ -32,7 +32,7 @@ function English() {
           from their phone.
         </p>
         <p>
-          This service is provided to hotels under a separate agreement between CheckMeIn and the residence operator.
+          This service is provided to residences under a separate agreement between CheckMeIn and the residence operator.
           These Terms govern your use of the guest-facing check-in flow only.
         </p>
       </section>
@@ -51,7 +51,7 @@ function English() {
         <h2 className="font-semibold text-[15px] text-ink mb-2">3. Data &amp; Privacy</h2>
         <p className="mb-2">
           We collect and process your personal data (name, document details, signature, contact information)
-          solely for the purpose of hotel check-in and registration. See our{" "}
+          solely for the purpose of residence check-in and registration. See our{" "}
           <Link href="/privacy" className="text-brass underline hover:text-brass-dark transition-colors">Privacy Policy</Link> for details on how
           your data is stored, retained, and deleted.
         </p>
@@ -86,13 +86,13 @@ function French() {
       <section className="mb-6">
         <h2 className="font-semibold text-[15px] text-ink mb-2">1. Service</h2>
         <p className="mb-2">
-          CheckMeIn fournit une plateforme d&rsquo;enregistrement numérique pour les hôtels et leurs clients.
-          Les clients scannent un code QR placé dans leur chambre pour remplir leur enregistrement, télécharger
+          CheckMeIn fournit une plateforme d&rsquo;enregistrement numérique pour les résidences et leurs clients.
+          Les clients scannent un code QR placé dans leur appartement pour remplir leur enregistrement, télécharger
           leur pièce d&rsquo;identité et signer numériquement — le tout depuis leur téléphone.
         </p>
         <p>
-          Ce service est fourni aux hôtels dans le cadre d&rsquo;un accord séparé entre CheckMeIn et
-          l&rsquo;exploitant de l&rsquo;hôtel. Les présentes conditions régissent uniquement votre utilisation
+          Ce service est fourni aux résidences dans le cadre d&rsquo;un accord séparé entre CheckMeIn et
+          l&rsquo;exploitant de la résidence. Les présentes conditions régissent uniquement votre utilisation
           du parcours d&rsquo;enregistrement client.
         </p>
       </section>
@@ -111,7 +111,7 @@ function French() {
         <h2 className="font-semibold text-[15px] text-ink mb-2">3. Données et confidentialité</h2>
         <p className="mb-2">
           Nous collectons et traitons vos données personnelles (nom, détails du document d&rsquo;identité,
-          signature, coordonnées) uniquement dans le but de l&rsquo;enregistrement à l&rsquo;hôtel. Consultez
+          signature, coordonnées) uniquement dans le but de l&rsquo;enregistrement à la résidence. Consultez
           notre{" "}
           <Link href="/privacy" className="text-brass underline hover:text-brass-dark transition-colors">Politique de confidentialité</Link> pour
           plus de détails sur la conservation et la suppression de vos données.
@@ -122,8 +122,8 @@ function French() {
         <h2 className="font-semibold text-[15px] text-ink mb-2">4. Limitation de responsabilité</h2>
         <p className="mb-2">
           CheckMeIn fournit la plateforme &ldquo;telle quelle&rdquo; et n&rsquo;est pas responsable des litiges
-          entre vous et l&rsquo;hôtel concernant votre séjour, réservation ou facturation. L&rsquo;exploitant
-          de l&rsquo;hôtel est seul responsable de la vérification de votre identité lors de l&rsquo;enregistrement
+          entre vous et la résidence concernant votre séjour, réservation ou facturation. L&rsquo;exploitant
+          de la résidence est seul responsable de la vérification de votre identité lors de l&rsquo;enregistrement
           et du respect de la réglementation locale.
         </p>
       </section>
@@ -131,7 +131,7 @@ function French() {
       <section className="mb-6">
         <h2 className="font-semibold text-[15px] text-ink mb-2">5. Contact</h2>
         <p>
-          Pour toute question concernant ces conditions, contactez l&rsquo;hôtel directement ou écrivez à
+          Pour toute question concernant ces conditions, contactez la résidence directement ou écrivez à
           CheckMeIn à support@checkmein.app
         </p>
       </section>

@@ -1,4 +1,19 @@
-"""Fixtures partagées pour les tests d'intégration de l'OCR et de l'API."""
+"""Fixtures partagées pour les tests d'intégration de l'OCR et de l'API.
+
+Les variables d'environnement nécessaires à Settings() sont définies ici
+avant toute importation de l'application FastAPI.
+"""
+
+import os
+
+# Définir les vars d'env requises par Settings() avant toute import
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("DATABASE_URL_MIGRATIONS", "sqlite:///:memory:")
+os.environ.setdefault("SUPABASE_URL", "http://localhost:8000")
+os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
+os.environ.setdefault("SUPABASE_JWT_SECRET", "test-jwt-secret")
+os.environ.setdefault("RESEND_API_KEY", "test-resend-key")
 
 from collections.abc import Generator
 from pathlib import Path

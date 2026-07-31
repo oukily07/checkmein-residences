@@ -1,5 +1,5 @@
 {
-  "welcome_title": "Bienvenue à {hotel} 👋",
+  "welcome_title": "Bienvenue à {residence} 👋",
   "welcome_subtitle": "Effectuez votre check-in numérique",
   "welcome_start": "Effectuer le Check-In",
 
@@ -66,7 +66,7 @@
   "step_done_reception": "Contacter la Réception",
   "step_done_housekeeping": "Service de ménage",
   "step_done_room_service": "Service en chambre",
-  "step_done_hotel_info": "Infos de l'hôtel",
+  "step_done_residence_info": "Infos de la résidence",
 
   "qr_invalid": "Ce code QR n'est pas valide ou n'est plus actif. Veuillez contacter la réception.",
   "language_select": "Langue",
@@ -89,5 +89,34 @@
   "reception": "Réception",
   "emergency": "Urgences",
 
-  "saving": "Enregistrement..."
+  "address": "Adresse",
+  "arrival": "Arrivée",
+  "parking": "Parking",
+  "guide": "Guide",
+  "house_rules": "Règles de la maison",
+  "access_code_label": "Votre code d'accès",
+  "scan_to_unlock": "Scannez votre pièce d'identité pour débloquer le code",
+  "scan_my_id": "Scanner mon ID",
+  "view_on_google_maps": "Voir sur Google Maps",
+  "scan_for_info": "Scannez votre pièce d'identité pour accéder à toutes les informations de votre appartement.",
+  "qr_invalid_contact": "Veuillez contacter votre hôte.",
+  "password_label": "Mot de passe : {password}",
+  "view_apartment_info": "Voir les infos de l'appartement",
+  "step_done_load_error": "Impossible de charger les détails de votre réservation.",
+  "step_done_email_sent": "Un email récapitulatif vous a été envoyé avec toutes les informations.",
+  "step_identity_file_too_large": "Le fichier est trop volumineux — maximum 10 Mo",
+  "step_identity_back_capture_title": "✓ Recto scanné — capturez maintenant le VERSO",
+  "step_identity_back_capture_hint": "Retournez votre carte d'identité pour scanner la face arrière (celle avec le code-barres / MRZ).",
+  "step_identity_scan_back": "Scanner le verso",
+  "step_identity_skip_back": "Ignorer le verso (passez à la confirmation)",
+  "step_identity_mismatch_title": "Certaines informations ne correspondent pas à votre document",
+  "step_identity_mismatch_hint": "Les champs surlignés ci-dessous diffèrent de ce que nous avons lu sur votre pièce d'identité. Vous pouvez les corriger, ou continuer quand même — cela ne bloquera pas votre enregistrement.",
+  "step_identity_continue_anyway": "Continuer quand même",
+
+  "saving": "Enregistrement...",
+
+  "time_just_now": "à l'instant",
+  "time_min_ago": "il y a {n} min",
+  "time_h_ago": "il y a {n}h",
+  "time_d_ago": "il y a {n}j"
 }

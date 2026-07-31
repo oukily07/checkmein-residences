@@ -505,7 +505,7 @@ def get_or_create_thread(
     thread = (
         db.query(MessageThread)
         .filter(
-            MessageThread.hotel_id == residence_id,
+            MessageThread.residence_id == residence_id,
             MessageThread.guest_id == guest_id,
             MessageThread.channel == channel,
             MessageThread.external_contact_id == external_contact_id,
@@ -540,7 +540,7 @@ def send_message_to_guest(
     if not thread:
         raise ThreadNotFoundError(f"Thread {thread_id} not found")
 
-    if thread.hotel_id != residence_id:
+    if thread.residence_id != residence_id:
         raise ThreadNotFoundError("Thread does not belong to this residence")
 
     if thread.status != ThreadStatus.OPEN:
@@ -601,7 +601,7 @@ def send_template_to_guest(
     if not thread:
         raise ThreadNotFoundError(f"Thread {thread_id} not found")
 
-    if thread.hotel_id != residence_id:
+    if thread.residence_id != residence_id:
         raise ThreadNotFoundError("Thread does not belong to this residence")
 
     guest = db.query(Guest).filter(Guest.id == thread.guest_id).first()
@@ -674,7 +674,7 @@ def process_inbound_webhook(
             logger.warning(f"Inbound message from unknown guest: {from_number}")
             continue
 
-        # Get hotel from guest
+        # Get residence from guest
         residence_id = guest.residence_id
 
         # Get or create thread
@@ -761,7 +761,7 @@ def process_delivery_report(
     return updated
 
 
-def get_threads_for_hotel(
+def get_threads_for_residence(
     db: Session,
     residence_id: uuid.UUID,
     status: Optional[ThreadStatus] = None,
@@ -769,7 +769,7 @@ def get_threads_for_hotel(
     page_size: int = 20,
 ) -> tuple[List[MessageThread], int]:
     """Get paginated threads for a residence."""
-    query = db.query(MessageThread).filter(MessageThread.hotel_id == residence_id)
+    query = db.query(MessageThread).filter(MessageThread.residence_id == residence_id)
 
     if status:
         query = query.filter(MessageThread.status == status)
@@ -802,7 +802,7 @@ def get_thread_with_messages(
     """Get a thread with its messages."""
     thread = (
         db.query(MessageThread)
-        .filter(MessageThread.id == thread_id, MessageThread.hotel_id == residence_id)
+        .filter(MessageThread.id == thread_id, MessageThread.residence_id == residence_id)
         .first()
     )
 
@@ -835,7 +835,7 @@ def mark_thread_read(
     """Mark all messages in a thread as read (clear unread count)."""
     thread = (
         db.query(MessageThread)
-        .filter(MessageThread.id == thread_id, MessageThread.hotel_id == residence_id)
+        .filter(MessageThread.id == thread_id, MessageThread.residence_id == residence_id)
         .first()
     )
 

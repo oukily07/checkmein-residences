@@ -18,7 +18,7 @@ class StaffRole(str, enum.Enum):
 class StaffProfile(TimestampMixin, Base):
     """Mirrors a row in Supabase's auth.users table. We don't own
     authentication (Supabase does — password hashing, email verification,
-    sessions) — this table only holds the app-specific bits: which hotel a
+    sessions) — this table only holds the app-specific bits: which residence a
     staff member belongs to and their role.
 
     `id` is NOT auto-generated here: it's set to match auth.users.id at

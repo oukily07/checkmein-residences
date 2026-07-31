@@ -1,2 +1,15 @@
 *.zip
-*.zip
+
+# macOS
+.DS_Store
+
+# Build artifacts
+*.tsbuildinfo
+*.pyc
+__pycache__/
+
+# Claude session files (never commit)
+.claude/
+
+# Audit tooling output
+frontend/audit_findings.json

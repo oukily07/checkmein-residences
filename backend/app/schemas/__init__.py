@@ -11,8 +11,5 @@ __all__ = [
     "MessageThreadDetailOut",
     "SendMessageInput",
     "SendTemplateMessageInput",
-    "InboundWebhookPayload",
-    "DeliveryReportWebhookPayload",
     "ThreadListOut",
-    "WebhookVerificationResponse",
 ]

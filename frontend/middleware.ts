@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 // Real auth guard for /dashboard/* -- this was a flagged TODO in the
 // original scaffold. Runs on every dashboard request; redirects to /login
-// if there's no valid Supabase session. Role/hotel checks still happen
+// if there's no valid Supabase session. Role/residence checks still happen
 // per-request on the backend (get_current_residence_id) -- this middleware only
 // gates "are you logged in at all", not authorization.
 //
@@ -26,12 +26,11 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  // Temporarily bypass auth check for demo debugging
-  // const { data } = await supabase.auth.getSession();
-  // if (!data.session) {
-  //   const loginUrl = new URL("/login", request.url);
-  //   return NextResponse.redirect(loginUrl);
-  // }
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) {
+    const loginUrl = new URL("/login", request.url);
+    return NextResponse.redirect(loginUrl);
+  }
 
   return response;
 }

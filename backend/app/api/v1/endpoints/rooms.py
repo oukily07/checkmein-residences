@@ -1,6 +1,8 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_residence_id, require_role
@@ -9,13 +11,11 @@ from app.db.session import get_db
 from app.models.checkin import CheckIn, CheckInStatus
 from app.models.guest import Guest
 from app.models.identity_document import IdentityDocument
-from app.models.qrcode import QRCode
 from app.models.room import Room
 from app.models.staff_profile import StaffRole
 from app.schemas.auth import CurrentUser
-from app.schemas.room import RoomCreate, RoomOccupantOut, RoomOut, RoomUpdate, RoomWithQR
 from app.schemas.guest import GuestOut
-from app.services import room_service, booking_service
+from app.schemas.room import RoomCreate, RoomOccupantOut, RoomOut, RoomUpdate
 
 router = APIRouter()
 
@@ -36,7 +36,33 @@ def list_rooms(
     if building:
         query = query.filter(Room.building_name == building)
     rooms = query.order_by(Room.room_number).all()
-    return rooms
+
+    # Calcul de l'occupation : une réservation active dans la fenêtre de validité
+    # Note : COMPLETED est inclus car le guest est encore sur place (check-out
+    # implicite via la fenêtre de validité du lien, pas de date de sortie fixe).
+    ACTIVE_STATUSES = (
+        CheckInStatus.PENDING,
+        CheckInStatus.LINK_SENT,
+        CheckInStatus.LINK_OPENED,
+        CheckInStatus.IDENTITY_VERIFIED,
+        CheckInStatus.SIGNED,
+        CheckInStatus.COMPLETED,
+    )
+    validity_window = timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS)
+    cutoff = datetime.now(timezone.utc) - validity_window
+    active_bookings = db.query(CheckIn).filter(
+        CheckIn.residence_id == residence_id,
+        CheckIn.status.in_(ACTIVE_STATUSES),
+        CheckIn.created_at >= cutoff,
+    ).all()
+    occupied_room_ids = {cb.room_id for cb in active_bookings}
+
+    out = []
+    for room in rooms:
+        room_out = RoomOut.model_validate(room)
+        room_out.is_occupied = room.id in occupied_room_ids
+        out.append(room_out)
+    return out
 
 
 @router.get("/search", response_model=list[RoomOccupantOut])
@@ -65,8 +91,6 @@ def search_rooms(
 
     result = []
     for room in rooms:
-        room_data = RoomOut.model_validate(room)
-
         checkin = (
             db.query(CheckIn)
             .filter(CheckIn.room_id == room.id, CheckIn.residence_id == residence_id, CheckIn.status.in_(ACTIVE_STATUSES))
@@ -75,7 +99,7 @@ def search_rooms(
         )
 
         if not checkin:
-            result.append(RoomOccupantOut(room=RoomWithQR.model_validate(room)))
+            result.append(RoomOccupantOut(room=RoomOut.model_validate(room)))
             continue
 
         guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
@@ -90,7 +114,7 @@ def search_rooms(
 
         result.append(
             RoomOccupantOut(
-                room=RoomWithQR.model_validate(room),
+                room=RoomOut.model_validate(room),
                 occupant=GuestOut.model_validate(guest) if guest else None,
                 checkin_status=checkin.status,
                 checkin_id=checkin.id,
@@ -117,7 +141,7 @@ def get_room(
     return room
 
 
-@router.post("", response_model=RoomOut)
+@router.post("", response_model=RoomOut, status_code=status.HTTP_201_CREATED)
 def create_room(
     payload: RoomCreate,
     residence_id: uuid.UUID = Depends(get_current_residence_id),
@@ -125,18 +149,14 @@ def create_room(
     db: Session = Depends(get_db),
 ):
     """Crée un nouvel appartement avec ses infos fixes configurées."""
-    room, qr = room_service.create_room_with_qr(db, residence_id, payload.room_number, payload.floor)
-
-    # Appliquer les champs supplémentaires du formulaire
-    if any(getattr(payload, f, None) for f in [
-        "address", "google_maps_url", "parking_info", "wifi_name", "wifi_password",
-        "house_rules", "arrival_instructions", "residence_guide",
-        "checkin_time", "checkout_time", "building_name",
-    ]):
+    try:
+        room = Room(residence_id=residence_id, room_number=payload.room_number, floor=payload.floor)
+        db.add(room)
+        db.flush()
         for field in [
             "address", "google_maps_url", "parking_info", "wifi_name", "wifi_password",
             "house_rules", "arrival_instructions", "residence_guide",
-            "checkin_time", "checkout_time", "building_name",
+            "checkin_time", "checkout_time", "useful_contacts", "building_name",
             "requires_identity_scan", "requires_signature", "access_code_reveal_mode",
         ]:
             val = getattr(payload, field, None)
@@ -144,8 +164,15 @@ def create_room(
                 setattr(room, field, val)
         db.commit()
         db.refresh(room)
-
-    return room
+        return room
+    except IntegrityError as e:
+        db.rollback()
+        if "uq_room_per_residence" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Un appartement avec ce numéro de pièce existe déjà dans cette résidence",
+            )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.patch("/{room_id}", response_model=RoomOut)
@@ -173,25 +200,6 @@ def update_room(
     return room
 
 
-@router.post("/{room_id}/regenerate-qr", response_model=RoomWithQR)
-def regenerate_qr(
-    room_id: uuid.UUID,
-    residence_id: uuid.UUID = Depends(get_current_residence_id),
-    _admin: CurrentUser = Depends(require_role(StaffRole.ADMIN)),
-    db: Session = Depends(get_db),
-):
-    room = db.query(Room).filter(Room.id == room_id, Room.residence_id == residence_id).first()
-    qr = room_service.regenerate_qr(db, residence_id, room_id)
-    return RoomWithQR(
-        id=room.id,
-        room_number=room.room_number,
-        floor=room.floor,
-        is_active=room.is_active,
-        qr_code=qr.code,
-        qr_url=f"{settings.FRONTEND_URL}/r/{qr.code}",
-    )
-
-
 @router.delete("/{room_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_room(
     room_id: uuid.UUID,
@@ -199,17 +207,15 @@ def delete_room(
     _admin: CurrentUser = Depends(require_role(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ):
-    """Delete a room and its QR codes. Fails if the room has active check-ins."""
+    """Delete a room. Fails if the room has active check-ins."""
     room = db.query(Room).filter(Room.id == room_id, Room.residence_id == residence_id).first()
     if not room:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Room not found")
 
     try:
-        # Delete associated QR codes first
-        db.query(QRCode).filter(QRCode.room_id == room_id).delete()
         db.delete(room)
         db.commit()
-    except Exception:
+    except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

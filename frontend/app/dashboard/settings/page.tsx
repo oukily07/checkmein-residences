@@ -27,7 +27,7 @@ const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }
   {
     title: "Compte",
     icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+      <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
       </svg>
     ),
@@ -39,7 +39,7 @@ const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }
   {
     title: "Contact",
     icon: (
-      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+      <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
       </svg>
     ),
@@ -113,13 +113,14 @@ export default function SettingsPage() {
   const [form, setForm] = useState<FormState>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     api
       .getMyResidence()
-      .then((hotel) => setForm(hotel))
+      .then((data) => setForm(data))
       .catch(() => setStatus("Impossible de charger les paramètres"))
       .finally(() => setLoading(false));
   }, []);
@@ -134,8 +135,8 @@ export default function SettingsPage() {
     setUploading(true);
     setStatus(null);
     try {
-      const hotel = await api.uploadResidenceLogo(file);
-      setForm((prev) => ({ ...prev, logo_url: hotel.logo_url }));
+      const result = await api.uploadResidenceLogo(file);
+      setForm((prev) => ({ ...prev, logo_url: result.logo_url }));
       setStatus("Logo téléchargé");
     } catch {
       setStatus("Échec du téléchargement du logo");
@@ -148,12 +149,15 @@ export default function SettingsPage() {
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setStatus("Enregistrement...");
+    setSaveSuccess(false);
     try {
       const { name, ...rest } = form;
       await api.updateMyResidence({ name, ...rest });
-      setStatus("Saved");
+      setStatus("Modifications enregistrées");
+      setSaveSuccess(true);
     } catch {
       setStatus("Échec de l'enregistrement — veuillez réessayer");
+      setSaveSuccess(false);
     }
   }
 
@@ -189,7 +193,7 @@ export default function SettingsPage() {
             <img src={form.logo_url} alt="Logo" className="h-16 w-16 rounded-seal-sm object-contain border border-stone/70 bg-linen" />
           ) : (
             <div className="h-16 w-16 rounded-seal-sm border-2 border-dashed border-stone-dark/30 flex items-center justify-center bg-stone">
-              <svg className="w-6 h-6 text-ink/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+              <svg aria-hidden="true" className="w-6 h-6 text-ink/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.41a2.25 2.25 0 013.182 0l2.909 2.91m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
               </svg>
             </div>
@@ -225,13 +229,13 @@ export default function SettingsPage() {
         <div className="sticky bottom-4 mt-2 rounded-seal bg-linen/80 backdrop-blur-xl border border-stone/70 shadow-elevated p-4 flex items-center justify-between">
           <div>
             {status && (
-              <span className={`text-sm font-medium ${status === "Saved" ? "text-verde" : "text-ink/50"}`}>
-                {status === "Saved" ? (
+              <span className={`text-sm font-medium ${saveSuccess ? "text-verde" : "text-ink/50"}`}>
+                {saveSuccess ? (
                   <span className="flex items-center gap-1.5">
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    Modifications enregistrées
+                    {status}
                   </span>
                 ) : (
                   status

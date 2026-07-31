@@ -1,4 +1,4 @@
-"""Schemas for super-admin endpoints: cross-hotel management, password
+"""Schemas for super-admin endpoints: cross-residence management, password
 resets, and service toggling."""
 
 from datetime import datetime

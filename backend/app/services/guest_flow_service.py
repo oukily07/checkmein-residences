@@ -22,6 +22,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 
+from fastapi import BackgroundTasks
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -52,6 +53,9 @@ def is_checkin_expired(checkin: CheckIn) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_ALLOWED_UPLOAD_STATUSES = {CheckInStatus.LINK_SENT, CheckInStatus.LINK_OPENED, CheckInStatus.PENDING}
+
+
 def attach_identity_document(
     db: Session,
     residence_id: uuid.UUID,
@@ -60,17 +64,29 @@ def attach_identity_document(
     image_bytes: bytes,
     ocr_result: dict,
     capture_quality: dict | None = None,
+    side: str = "front",
 ) -> IdentityDocument:
     """Attache une pièce d'identité à une réservation.
 
-    Une seule pièce d'identité par réservation (client Salamanca —
-    réponse §1 : "une pièce d'identité par réservation").
+    Supporte le recto/verso : le paramètre ``side`` (``"front"`` ou ``"back"``)
+    permet de capturer les deux faces. Au maximum deux documents par
+    réservation (un recto, un verso). Si la même face est re-téléchargée,
+    l'ancienne image est remplacée.
+
+    Status guard : n'autorise l'upload que si le statut est LINK_SENT,
+    LINK_OPENED ou PENDING — pas de modification une fois la vérification
+    d'identité faite (Sécurité §4.2).
     """
     checkin = db.query(CheckIn).filter(CheckIn.id == checkin_id, CheckIn.residence_id == residence_id).first()
     if checkin and is_checkin_expired(checkin):
-        raise CheckInExpiredError("This check-in link has expired — please rescan the room QR code")
+        raise CheckInExpiredError("This check-in link has expired — please request a new link from the residence")
+    if checkin and checkin.status not in _ALLOWED_UPLOAD_STATUSES:
+        raise ValueError(
+            f"Cannot upload identity document when status is '{checkin.status.value}' — "
+            "identity was already verified or the booking is completed/cancelled"
+        )
 
-    image_path = storage_service.upload_identity_image(residence_id, checkin_id, image_bytes)
+    image_path = storage_service.upload_identity_image(residence_id, checkin_id, image_bytes, side=side)
 
     if capture_quality:
         lap = capture_quality.get("laplacian_variance")
@@ -86,10 +102,29 @@ def attach_identity_document(
     if capture_quality:
         parsed["_capture_quality"] = capture_quality
 
+    # Nettoyer l'ancien document pour la même face (anti-accumulation d'orphelins)
+    existing_doc = (
+        db.query(IdentityDocument)
+        .filter(
+            IdentityDocument.check_in_id == checkin_id,
+            IdentityDocument.side == side,
+        )
+        .first()
+    )
+    if existing_doc:
+        # Supprimer l'ancienne image du storage (best-effort, ne pas bloquer)
+        try:
+            storage_service.delete_identity_image(settings.SUPABASE_BUCKET_IDENTITY, existing_doc.image_path)
+        except Exception:
+            logger.warning("Could not delete old identity image for checkin=%s side=%s", checkin_id, side)
+        db.delete(existing_doc)
+        db.flush()
+
     doc = IdentityDocument(
         residence_id=residence_id,
         check_in_id=checkin_id,
         document_type=document_type,
+        side=side,
         image_path=image_path,
         document_number=ocr_result.get("document_number"),
         expiration_date=ocr_result.get("expiration_date"),
@@ -149,7 +184,14 @@ def confirm_identity(
     if not checkin:
         raise ValueError("Check-in not found")
     if is_checkin_expired(checkin):
-        raise CheckInExpiredError("This check-in link has expired — please rescan the room QR code")
+        raise CheckInExpiredError("This check-in link has expired — please request a new link from the residence")
+
+    # Status guard : ne pas rétrograder un booking déjà COMPLETED ou SIGNED
+    if checkin.status not in (CheckInStatus.LINK_SENT, CheckInStatus.LINK_OPENED, CheckInStatus.PENDING):
+        raise ValueError(
+            f"Cannot confirm identity when status is '{checkin.status.value}' — "
+            "identity was already verified or the booking is completed/cancelled"
+        )
 
     guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
     if guest:
@@ -159,20 +201,48 @@ def confirm_identity(
         guest.nationality = payload.nationality or guest.nationality
         guest.gender = payload.gender or guest.gender
 
-    doc = (
+    # Fusionner les parsed_fields de toutes les faces (recto + verso) pour
+    # la comparaison : le verso (MRZ) est prioritaire pour les champs
+    # document_number et expiration_date, le recto pour les noms.
+    docs = (
         db.query(IdentityDocument)
         .filter(IdentityDocument.check_in_id == checkin_id)
-        .order_by(IdentityDocument.created_at.desc())
-        .first()
+        .order_by(IdentityDocument.created_at.asc())
+        .all()
     )
+    merged_parsed: dict = {}
+    for d in docs:
+        if d.parsed_fields:
+            if d.side == "back":
+                # Le verso (MRZ) écrase les champs document_number, expiration_date
+                for key in ("document_number", "expiration_date", "mrz_found", "mrz_valid", "confidence"):
+                    if d.parsed_fields.get(key):
+                        merged_parsed[key] = d.parsed_fields[key]
+                if d.parsed_fields.get("nationality"):
+                    merged_parsed["nationality"] = d.parsed_fields["nationality"]
+                if d.parsed_fields.get("date_of_birth"):
+                    merged_parsed["date_of_birth"] = d.parsed_fields["date_of_birth"]
+                if d.parsed_fields.get("gender"):
+                    merged_parsed["gender"] = d.parsed_fields["gender"]
+            else:
+                # Le recto (ou single) apporte les noms
+                for key in ("first_name", "last_name"):
+                    if d.parsed_fields.get(key):
+                        merged_parsed[key] = d.parsed_fields[key]
+                # Les champs du recto comblent les trous
+                for key in ("date_of_birth", "nationality", "gender", "document_number", "expiration_date"):
+                    if key not in merged_parsed and d.parsed_fields.get(key):
+                        merged_parsed[key] = d.parsed_fields[key]
 
     mismatches: dict[str, bool] = {}
-    if doc:
-        mismatches = _compute_mismatches(payload, doc.parsed_fields or {})
-        doc.is_confirmed_by_guest = True
-        doc.document_number = payload.document_number or doc.document_number
-        doc.expiration_date = payload.expiration_date or doc.expiration_date
-        doc.mismatch_fields = mismatches or None
+    if docs:
+        mismatches = _compute_mismatches(payload, merged_parsed)
+        # Marquer TOUS les documents comme confirmés
+        for d in docs:
+            d.is_confirmed_by_guest = True
+            d.document_number = payload.document_number or d.document_number
+            d.expiration_date = payload.expiration_date or d.expiration_date
+            d.mismatch_fields = mismatches or None
 
     checkin.status = CheckInStatus.IDENTITY_VERIFIED
 
@@ -186,7 +256,7 @@ def confirm_identity(
 # ---------------------------------------------------------------------------
 
 
-def sign_and_complete(db: Session, residence_id: uuid.UUID, checkin_id: uuid.UUID, payload: SignatureInput) -> CheckIn:
+def sign_and_complete(db: Session, residence_id: uuid.UUID, checkin_id: uuid.UUID, payload: SignatureInput, background_tasks: BackgroundTasks | None = None) -> CheckIn:
     """Valide la signature du client et marque la réservation comme COMPLETED.
 
     Enchaîne automatiquement l'envoi de l'email récapitulatif avec toutes
@@ -196,7 +266,7 @@ def sign_and_complete(db: Session, residence_id: uuid.UUID, checkin_id: uuid.UUI
     if not checkin:
         raise ValueError("Check-in not found")
     if is_checkin_expired(checkin):
-        raise CheckInExpiredError("This check-in link has expired — please rescan the room QR code")
+        raise CheckInExpiredError("This check-in link has expired — please request a new link from the residence")
     if checkin.status != CheckInStatus.IDENTITY_VERIFIED:
         raise ValueError("Identity must be confirmed before signing")
 
@@ -216,10 +286,27 @@ def sign_and_complete(db: Session, residence_id: uuid.UUID, checkin_id: uuid.UUI
     db.commit()
     db.refresh(checkin)
 
-    notification_service.notify_reception_checkin_complete(residence_id, checkin)
+    # Notification WebSocket — ne pas bloquer l'envoi de l'email si ça échoue
+    try:
+        room = db.query(Room).filter(Room.id == checkin.room_id).first()
+        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+        guest_name = None
+        if guest:
+            guest_name = " ".join(filter(None, [guest.first_name, guest.last_name])) or None
+        notification_service.notify_reception_checkin_complete(
+            residence_id, checkin,
+            guest_name=guest_name,
+            room_number=room.room_number if room else None,
+        )
+    except Exception:
+        logger.warning("WebSocket notification failed for checkin %s (non-blocking)", checkin.id)
 
-    # Envoi automatique de l'email récapitulatif (non-bloquant)
-    _send_confirmation_email(db, checkin)
+    # Email récapitulatif en tâche de fond — ne bloque PAS la réponse HTTP
+    if background_tasks is not None:
+        background_tasks.add_task(_send_confirmation_email, db, checkin)
+    else:
+        # Fallback synchrone (quand BackgroundTasks n'est pas injecté)
+        _send_confirmation_email(db, checkin)
 
     return checkin
 
@@ -237,7 +324,7 @@ def _send_confirmation_email(db: Session, checkin: CheckIn) -> None:
             logger.warning("Room not found for checkin %s", checkin.id)
             return
 
-        hotel = db.query(Hotel).filter(Residence.id == checkin.residence_id).first()
+        residence = db.query(Residence).filter(Residence.id == checkin.residence_id).first()
 
         email_to = checkin.guest_email or guest.email
         if not email_to:
@@ -245,7 +332,7 @@ def _send_confirmation_email(db: Session, checkin: CheckIn) -> None:
             return
 
         guest_name = guest.first_name or "Cher voyageur"
-        residence_name = hotel.name if hotel else "Résidences Salamanca"
+        residence_name = residence.name if residence else "Résidences Salamanca"
 
         email_service.send_confirmation_email(
             to_email=email_to,
@@ -262,10 +349,14 @@ def _send_confirmation_email(db: Session, checkin: CheckIn) -> None:
             house_rules=room.house_rules,
             arrival_instructions=room.arrival_instructions,
             residence_guide=room.residence_guide,
-            reception_phone=hotel.reception_phone if hotel else None,
-            emergency_contact=hotel.emergency_contact if hotel else None,
+            reception_phone=residence.reception_phone if residence else None,
+            emergency_contact=residence.emergency_contact if residence else None,
             residence_name=residence_name,
+            lang=checkin.language,
         )
         logger.info("Confirmation email sent for checkin %s to %s", checkin.id, email_to)
     except Exception as e:
         logger.warning("Failed to send confirmation email for checkin %s: %s", checkin.id, e)
+        # Stocker l'échec sur le checkin pour visibilité host dashboard
+        checkin.delivery_status = "confirmation_email_failed"
+        db.commit()

@@ -1,6 +1,6 @@
 """JWT handling for Supabase Auth tokens.
 
-HotelCheck no longer issues its own tokens — the frontend authenticates
+CheckMeIn Residences no longer issues its own tokens — the frontend authenticates
 directly against Supabase Auth (supabase.auth.signInWithPassword) and sends
 the resulting access token to the backend. This module only verifies that
 token; it never creates one.

@@ -43,7 +43,18 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
   const [docType, setDocType] = useState<"passport" | "national_id">("passport");
   const [file, setFile] = useState<File | null>(null);
 
-  // The full OCR result (includes confidence, mrz_checksum_errors, etc.)
+  // Phase RECTO/VERSO :
+  //   "select"        → choix du type de document + premier upload
+  //   "capture_back"  → capture du verso (national_id uniquement)
+  //   "confirm"       → vérification des champs OCR
+  type CapturePhase = "select" | "capture_back" | "confirm";
+  const [phase, setPhase] = useState<CapturePhase>("select");
+
+  // Résultat OCR pour chaque face
+  const [frontResult, setFrontResult] = useState<OcrResult | null>(null);
+  const [backResult, setBackResult] = useState<OcrResult | null>(null);
+
+  // The full merged OCR result (includes confidence, mrz_checksum_errors, etc.)
   const [extracted, setExtracted] = useState<OcrResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,51 +112,118 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     expiration_date: t("field_expiration_date"),
   };
 
-  async function handleUpload(capturedFile?: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string } | null) {
+  async function handleUpload(capturedFile?: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string } | null, uploadSide?: string) {
     const fileToUpload = capturedFile ?? file;
     if (!fileToUpload) return;
     setLoading(true);
     setError(null);
-    setSuggestions({});
-    setCorrectedFields(new Set());
-    try {
-      const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined) as OcrResult;
-      // Store OCR values for verify-field even when we don't pre-fill them
+
+    const side = uploadSide ?? (phase === "capture_back" ? "back" : "front");
+
+    // Stocker les OCR values pour verify-field même avant la confirmation
+    // (utile pendant la capture back où on vérifie les champs du recto)
+    if (frontResult && side === "back") {
+      const merged = mergeOcrResults(frontResult, { first_name: null, last_name: null, date_of_birth: null, nationality: null, gender: null, document_number: null, expiration_date: null, raw_text: "", glare_detected: false, mrz_source: false, mrz_found: false, mrz_valid: null, mrz_checksum_errors: [], confidence: "low" });
       ocrValuesRef.current = {
-        first_name: result.first_name,
-        last_name: result.last_name,
-        date_of_birth: result.date_of_birth,
-        nationality: result.nationality,
-        gender: result.gender,
-        document_number: result.document_number,
-        expiration_date: result.expiration_date,
+        first_name: merged.first_name,
+        last_name: merged.last_name,
+        date_of_birth: merged.date_of_birth,
+        nationality: merged.nationality,
+        gender: merged.gender,
+        document_number: merged.document_number,
+        expiration_date: merged.expiration_date,
       };
-      // Set extracted to control what fields the user sees
-      if (result.confidence === "low") {
-        // Low confidence: show empty fields, keep OCR values hidden
-        setExtracted({
-          ...result,
-          first_name: null,
-          last_name: null,
-          date_of_birth: null,
-          nationality: null,
-          gender: null,
-          document_number: null,
-          expiration_date: null,
-        });
+    }
+
+    try {
+      const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined, side) as OcrResult;
+
+      if (side === "back") {
+        // Stocker le résultat verso
+        setBackResult(result);
+        // Fusionner front + back pour la confirmation
+        const merged = mergeOcrResults(frontResult, result);
+        setExtracted(merged);
+        setPhase("confirm");
       } else {
-        // High / medium: pre-fill with OCR values
+        // Stocker le résultat recto
+        setFrontResult(result);
+
+        if (docType === "national_id") {
+          // Passer à la capture du verso
+          setPhase("capture_back");
+          setLoading(false);
+          return;
+        }
+        // Pour passport : confirmation directe
         setExtracted(result);
+        setPhase("confirm");
       }
     } catch (e) {
       if (e instanceof Error && "status" in e && (e as any).status === 410) {
         setError(t("checkin_link_expired"));
+      } else if (e instanceof Error && "status" in e && (e as any).status === 413) {
+        setError(t("step_identity_file_too_large"));
       } else {
         setError(t("step_identity_upload_error"));
       }
     } finally {
       setLoading(false);
     }
+  }
+
+  /** Fusionne les résultats OCR du recto et du verso.
+   *  Le verso (MRZ) est prioritaire pour les champs techniques,
+   *  le recto pour les noms. */
+  function mergeOcrResults(front: OcrResult | null, back: OcrResult | null): OcrResult {
+    const merged: OcrResult = {
+      first_name: null,
+      last_name: null,
+      date_of_birth: null,
+      nationality: null,
+      gender: null,
+      document_number: null,
+      expiration_date: null,
+      raw_text: (front?.raw_text ?? "") + "\n" + (back?.raw_text ?? ""),
+      glare_detected: (front?.glare_detected ?? false) || (back?.glare_detected ?? false),
+      mrz_source: back?.mrz_source ?? front?.mrz_source ?? false,
+      mrz_found: back?.mrz_found ?? front?.mrz_found ?? false,
+      mrz_valid: back?.mrz_valid ?? front?.mrz_valid ?? null,
+      mrz_checksum_errors: back?.mrz_checksum_errors ?? front?.mrz_checksum_errors ?? [],
+      confidence: back?.confidence === "high" ? "high" : front?.confidence ?? "low",
+    };
+
+    // Le recto apporte les noms
+    if (front) {
+      merged.first_name = front.first_name;
+      merged.last_name = front.last_name;
+    }
+
+    // Le verso (MRZ) écrase les champs techniques
+    if (back) {
+      merged.document_number = back.document_number ?? front?.document_number ?? null;
+      merged.expiration_date = back.expiration_date ?? front?.expiration_date ?? null;
+      merged.nationality = back.nationality ?? front?.nationality ?? null;
+      merged.date_of_birth = back.date_of_birth ?? front?.date_of_birth ?? null;
+      merged.gender = back.gender ?? front?.gender ?? null;
+    }
+
+    // Le recto comble les trous laissés par le verso
+    if (front) {
+      merged.date_of_birth = merged.date_of_birth ?? front.date_of_birth;
+      merged.nationality = merged.nationality ?? front.nationality;
+      merged.gender = merged.gender ?? front.gender;
+      merged.document_number = merged.document_number ?? front.document_number;
+      merged.expiration_date = merged.expiration_date ?? front.expiration_date;
+    }
+
+    return merged;
+  }
+
+  async function handleRetakeBackCapture(capturedFile?: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string } | null) {
+    setError(null);
+    // Pour le verso, on upload directement
+    await handleUpload(capturedFile, quality, "back");
   }
 
   // Debounced Levenshtein verification — used for low confidence
@@ -253,12 +331,16 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     setSuggestions({});
     setCorrectedFields(new Set());
     setError(null);
+    setFrontResult(null);
+    setBackResult(null);
+    setPhase("select");
   }
 
   function handleCameraCapture(capturedFile: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string } | null) {
     setFile(capturedFile);
     setCameraPhase("idle");
-    handleUpload(capturedFile, quality);
+    const uploadSide = phase === "capture_back" ? "back" : undefined;
+    handleUpload(capturedFile, quality, uploadSide);
   }
 
   return (
@@ -272,7 +354,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
         {/* Header */}
         <div className="bg-linen rounded-seal-lg shadow-elevated border border-stone/70 p-7 text-center mb-6 seal-stamp">
           <div className="seal-ring w-16 h-16 mx-auto mb-4">
-            <svg className="w-8 h-8 text-brass" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+            <svg aria-hidden="true" className="w-8 h-8 text-brass" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
             </svg>
           </div>
@@ -282,14 +364,15 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
 
         {error && (
           <div className="mb-4 flex items-center gap-2.5 text-clay-dark text-sm bg-clay-mist rounded-seal-sm px-4 py-3 border border-clay/20 animate-rise">
-            <svg className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <svg aria-hidden="true" className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
             </svg>
             <span>{error}</span>
           </div>
         )}
 
-        {!extracted && (
+        {/* Phase RECTO/VERSO : capture du recto ou passport */}
+        {phase === "select" && (
           <>
             {cameraPhase === "live" && (
               <LiveCapture
@@ -307,7 +390,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                     onClick={handleStartCamera}
                     className="bg-brass hover:bg-brass-dark text-linen font-medium py-4 rounded-seal transition-all shadow-button active:scale-[0.98] flex items-center justify-center gap-2"
                   >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
                       <circle cx="12" cy="13" r="4" />
                     </svg>
@@ -347,7 +430,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                       <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-brass/40 rounded-tr" />
                       <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-brass/40 rounded-bl" />
                       <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-brass/40 rounded-br" />
-                      <svg className="w-7 h-7 text-ink/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                      <svg aria-hidden="true" className="w-7 h-7 text-ink/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                         <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" fill="none" />
                         <line x1="8" y1="9" x2="16" y2="9" stroke="currentColor" strokeLinecap="round" />
                         <line x1="8" y1="13" x2="12" y2="13" stroke="currentColor" strokeLinecap="round" />
@@ -359,7 +442,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                   {/* Photo tips card */}
                   <div className="rounded-seal-sm border border-brass/15 bg-brass/5 px-4 py-3 text-sm">
                     <p className="font-medium text-brass-dark mb-1.5 flex items-center gap-1.5">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                      <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
                       </svg>
                       {t("step_identity_photo_tips_title")}
@@ -386,7 +469,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                   >
                     {loading ? (
                       <span className="flex items-center justify-center gap-2">
-                        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                        <svg aria-hidden="true" className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
                           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                         </svg>
@@ -414,7 +497,84 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
           </>
         )}
 
-        {extracted && (
+        {/* Phase RECTO/VERSO : capture du verso (après le recto) */}
+        {phase === "capture_back" && (
+          <>
+            {cameraPhase === "live" && (
+              <LiveCapture
+                documentType={docType}
+                onCapture={handleCameraCapture}
+                onFallback={() => setCameraPhase("idle")}
+              />
+            )}
+
+            {cameraPhase === "idle" && (
+              <div className="bg-linen rounded-seal-lg shadow-elevated border border-stone/70 p-7 animate-reveal">
+                <div className="flex flex-col gap-5">
+                  <div className="bg-brass/5 rounded-seal-sm border border-brass/20 px-4 py-3 text-center">
+                    <p className="text-sm font-medium text-brass-dark mb-1">
+                      {t("step_identity_back_capture_title")}
+                    </p>
+                    <p className="text-xs text-brass-dark/70">
+                      {t("step_identity_back_capture_hint")}
+                    </p>
+                  </div>
+
+                  {/* Camera entry button */}
+                  <button
+                    onClick={handleStartCamera}
+                    className="bg-brass hover:bg-brass-dark text-linen font-medium py-4 rounded-seal transition-all shadow-button active:scale-[0.98] flex items-center justify-center gap-2"
+                  >
+                    <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                      <circle cx="12" cy="13" r="4" />
+                    </svg>
+                    {t("step_identity_scan_back")}
+                  </button>
+
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                    className="border border-dashed border-stone-dark/40 rounded-seal-sm px-4 py-3 bg-linen text-sm text-ink/50 file:mr-3 file:py-1.5 file:px-3 file:rounded-seal-sm file:border-0 file:bg-brass/10 file:text-brass-dark file:text-sm file:font-medium hover:file:bg-brass/20 transition-all"
+                  />
+
+                  <button
+                    onClick={() => handleUpload()}
+                    disabled={!file || loading}
+                    className="bg-brass hover:bg-brass-dark text-linen font-medium py-3.5 rounded-seal transition-all shadow-button active:scale-[0.98] disabled:opacity-40 disabled:transform-none disabled:shadow-none"
+                  >
+                    {loading ? (
+                      <span className="flex items-center justify-center gap-2">
+                        <svg aria-hidden="true" className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                        {t("step_identity_scanning")}
+                      </span>
+                    ) : (
+                      t("step_identity_scan_back")
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      // Passer directement à la confirmation sans verso
+                      setExtracted(frontResult);
+                      setPhase("confirm");
+                    }}
+                    className="text-sm text-ink/50 hover:text-ink underline underline-offset-2 transition-colors"
+                  >
+                    {t("step_identity_skip_back")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {phase === "confirm" && extracted && (
           <div className="bg-linen rounded-seal-lg shadow-elevated border border-stone/70 p-7 animate-stamp">
             <div className="flex flex-col gap-4">
               {/* Retake button */}
@@ -423,7 +583,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                 onClick={handleRetake}
                 className="text-sm text-ink/50 self-start hover:text-ink flex items-center gap-1 transition-colors"
               >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 15L3 9m0 0l6-6M3 9h12a6 6 0 010 12h-3" />
                 </svg>
                 {t("step_identity_retake")}
@@ -435,7 +595,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {(extracted as any).glare_detected && (
                 <div className="rounded-seal-sm border border-brass/20 bg-brass/5 p-4 animate-rise">
                   <div className="flex items-center gap-2">
-                    <svg className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <svg aria-hidden="true" className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
                     </svg>
                     <p className="text-sm font-medium text-brass-dark">{t("step_identity_glare_warning")}</p>
@@ -446,7 +606,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {isLowConfidence && (
                 <div className="rounded-seal-sm border border-clay/20 bg-clay-mist p-4 animate-rise">
                   <div className="flex items-center gap-2 mb-1">
-                    <svg className="w-5 h-5 text-clay-dark shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <svg aria-hidden="true" className="w-5 h-5 text-clay-dark shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                     </svg>
                     <p className="text-sm font-medium text-clay-dark">{t("step_identity_enter_manually")}</p>
@@ -458,7 +618,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {isMediumConfidence && (
                 <div className="rounded-seal-sm border border-brass/20 bg-brass/5 p-4 animate-rise">
                   <div className="flex items-center gap-2 mb-1">
-                    <svg className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <svg aria-hidden="true" className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                     </svg>
                     <p className="text-sm font-medium text-brass-dark">{t("step_identity_confidence_medium")}</p>
@@ -470,7 +630,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {isHighConfidence && (
                 <div className="rounded-seal-sm border border-ink/10 bg-ink/5 p-4 animate-rise">
                   <div className="flex items-center gap-2">
-                    <svg className="w-5 h-5 text-ink/40 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <svg aria-hidden="true" className="w-5 h-5 text-ink/40 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                     <p className="text-sm font-medium text-ink/60">{t("step_identity_confidence_high")}</p>
@@ -482,13 +642,13 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {mismatchFields && (
                 <div className="rounded-seal-sm border border-brass/20 bg-brass/5 p-4 animate-rise">
                   <div className="flex items-center gap-2 mb-1">
-                    <svg className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <svg aria-hidden="true" className="w-5 h-5 text-brass shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                     </svg>
-                    <p className="text-sm font-medium text-brass-dark">Some details don&apos;t match your document</p>
+                    <p className="text-sm font-medium text-brass-dark">{t("step_identity_mismatch_title")}</p>
                   </div>
                   <p className="text-xs text-brass-dark/70 ml-7">
-                    The fields highlighted below differ from what we read on your ID. You can correct them, or continue anyway &mdash; it won&apos;t block your check-in.
+                    {t("step_identity_mismatch_hint")}
                   </p>
                 </div>
               )}
@@ -554,7 +714,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                 >
                   {loading ? (
                     <span className="flex items-center justify-center gap-2">
-                      <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <svg aria-hidden="true" className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
                         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                       </svg>
@@ -570,7 +730,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                     disabled={loading}
                     className="text-sm text-ink/60 border border-stone-dark/40 rounded-seal py-3 hover:bg-stone hover:border-stone-dark/60 transition-all disabled:opacity-40"
                   >
-                    Continue anyway
+                    {t("step_identity_continue_anyway")}
                   </button>
                 )}
               </div>

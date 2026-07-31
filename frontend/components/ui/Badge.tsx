@@ -50,19 +50,3 @@ export function Badge({
   );
 }
 
-export function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, { label: string; variant: "success" | "warning" | "error" | "info" | "brand"; dot: boolean }> = {
-    pending: { label: "En attente", variant: "warning", dot: true },
-    identity_verified: { label: "ID vérifiée", variant: "info", dot: true },
-    signed: { label: "Signé", variant: "brand", dot: true },
-    completed: { label: "Enregistré", variant: "success", dot: true },
-    expired: { label: "Expiré", variant: "error", dot: true },
-  };
-
-  const config = map[status] ?? { label: status, variant: "default" as const, dot: false };
-  return (
-    <Badge variant={config.variant} dot={config.dot}>
-      {config.label}
-    </Badge>
-  );
-}

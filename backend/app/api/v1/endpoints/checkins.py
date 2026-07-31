@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_residence_id
@@ -10,13 +10,12 @@ from app.core.security import JWTError, decode_supabase_token
 from app.db.session import get_db
 from app.models.checkin import CheckIn
 from app.models.guest import Guest
-from app.models.residence import Residence
 from app.models.identity_document import DocumentType, IdentityDocument
 from app.models.room import Room
 from app.models.staff_profile import StaffProfile
 from app.schemas.checkin import CheckInOut, IdentityConfirmInput, IdentityConfirmOut, ReceptionCheckInOut, SignatureInput, VerifyFieldInput, VerifyFieldOut
-from app.schemas.guest import GuestOut, GuestRegistrationInput
-from app.services import checkin_service, guest_flow_service, notification_service, ocr_service, room_service, storage_service
+from app.schemas.guest import GuestOut
+from app.services import booking_service, guest_flow_service, notification_service, ocr_service, storage_service
 
 # Max identity document upload size: 10 MB (generous for phone camera photos)
 _MAX_IDENTITY_FILE_SIZE = 10 * 1024 * 1024
@@ -28,37 +27,15 @@ def _get_checkin_or_404(db: Session, checkin_id: uuid.UUID) -> CheckIn:
     checkin = db.query(CheckIn).filter(CheckIn.id == checkin_id).first()
     if not checkin:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-in not found")
-    if checkin_service.is_checkin_expired(checkin):
+    if guest_flow_service.is_checkin_expired(checkin):
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
-            detail="This check-in link has expired — please rescan the room QR code",
+            detail="This check-in link has expired — please request a new link from the residence",
         )
     return checkin
 
 
-# ---- Guest-facing (public, resolved via QR code — no auth) ----
-
-@router.post("/public/{code}/start", response_model=CheckInOut)
-@limiter.limit(settings.RATE_LIMIT_CHECKIN_START)
-def public_start_checkin(request: Request, code: str, payload: GuestRegistrationInput, db: Session = Depends(get_db)):
-    qr = room_service.resolve_qr_code(db, code)
-    if not qr:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid QR code")
-
-    # Block check-in start if the residence's service has been disabled
-    # by a super admin (e.g. non-payment, temporary suspension).
-    hotel = db.query(Hotel).filter(Residence.id == qr.residence_id).first()
-    if not hotel or not hotel.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="This hotel's service is currently unavailable — please contact the reception desk",
-        )
-
-    try:
-        return checkin_service.start_checkin(db, qr.residence_id, qr.room_id, payload)
-    except checkin_service.DuplicateCheckInError as e:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
-
+# ---- Guest-facing (public, resolved via link_token — no auth) ----
 
 @router.post("/public/{checkin_id}/identity", response_model=dict)
 @limiter.limit(settings.RATE_LIMIT_CHECKIN_IDENTITY)
@@ -67,12 +44,17 @@ async def public_upload_identity(
     checkin_id: uuid.UUID,
     document_type: DocumentType = Form(...),
     file: UploadFile = File(...),
+    side: str = Form("front"),
     capture_laplacian_variance: str | None = Form(None),
     capture_sharpness: str | None = Form(None),
     capture_brightness: str | None = Form(None),
     db: Session = Depends(get_db),
 ):
     checkin = _get_checkin_or_404(db, checkin_id)
+
+    # Validate side parameter
+    if side not in ("front", "back", "single"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="side must be 'front', 'back', or 'single'")
 
     # Validate uploaded file is an image and within size limits before any processing
     if not file.content_type or not file.content_type.startswith("image/"):
@@ -99,9 +81,12 @@ async def public_upload_identity(
         guest_flow_service.attach_identity_document(
             db, checkin.residence_id, checkin_id, document_type, image_bytes, ocr_result,
             capture_quality=capture_quality or None,
+            side=side,
         )
     except guest_flow_service.CheckInExpiredError as e:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     # returned so the frontend can pre-fill the confirmation screen (Step 4)
     return ocr_result
@@ -160,10 +145,10 @@ def public_verify_field(
 
 @router.post("/public/{checkin_id}/sign", response_model=CheckInOut)
 @limiter.limit(settings.RATE_LIMIT_CHECKIN_START)
-async def public_sign(request: Request, checkin_id: uuid.UUID, payload: SignatureInput, db: Session = Depends(get_db)):
+async def public_sign(request: Request, checkin_id: uuid.UUID, payload: SignatureInput, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     checkin = _get_checkin_or_404(db, checkin_id)
     try:
-        return guest_flow_service.sign_and_complete(db, checkin.residence_id, checkin_id, payload)
+        return guest_flow_service.sign_and_complete(db, checkin.residence_id, checkin_id, payload, background_tasks=background_tasks)
     except guest_flow_service.CheckInExpiredError as e:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(e))
     except ValueError as e:
@@ -189,7 +174,7 @@ def list_checkins(residence_id: uuid.UUID = Depends(get_current_residence_id), d
                 id=c.id,
                 room_number=room.room_number if room else "?",
                 status=c.status,
-                guest=GuestOut.model_validate(guest),
+                guest=GuestOut.model_validate(guest) if guest else None,
                 identity_verified=doc is not None,
                 identity_mismatch=bool(doc.mismatch_fields) if doc else False,
                 signed=c.status.value in ("signed", "completed"),
@@ -205,20 +190,23 @@ def get_identity_document_url(
     residence_id: uuid.UUID = Depends(get_current_residence_id),
     db: Session = Depends(get_db),
 ):
-    """Return a short-lived signed URL for viewing the guest's uploaded
-    identity document image.  The residence must own the check-in."""
-    doc = (
+    """Return short-lived signed URLs for viewing the guest's uploaded
+    identity document images (front + back si recto/verso)."""
+    docs = (
         db.query(IdentityDocument)
         .filter(
             IdentityDocument.check_in_id == checkin_id,
             IdentityDocument.residence_id == residence_id,
         )
-        .first()
+        .all()
     )
-    if not doc:
+    if not docs:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No identity document for this check-in")
-    signed = storage_service.get_signed_url(settings.SUPABASE_BUCKET_IDENTITY, doc.image_path)
-    return {"url": signed, "expires_in_seconds": storage_service.SIGNED_URL_EXPIRY_SECONDS}
+    urls = {}
+    for d in docs:
+        signed = storage_service.get_signed_url(settings.SUPABASE_BUCKET_IDENTITY, d.image_path)
+        urls[d.side] = {"url": signed, "expires_in_seconds": storage_service.SIGNED_URL_EXPIRY_SECONDS}
+    return urls
 
 
 @router.websocket("/ws/{residence_id}")

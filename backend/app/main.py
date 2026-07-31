@@ -9,6 +9,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.rate_limit import limiter
+from app.services.notification_service import start_redis_listener, stop_redis_listener
 from app.services.ocr_service import warm_model
 
 app = FastAPI(title=settings.PROJECT_NAME)
@@ -68,29 +69,20 @@ app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 
 @app.on_event("startup")
-def warm_ocr_at_startup():
+async def startup_services():
     """Pre-load the DocTR model so the first guest doesn't wait 10-30 s
     for the weights to download and load.  Safe to call even if python-doctr
-    isn't installed — logs a warning and moves on."""
+    isn't installed — logs a warning and moves on.
+
+    Also starts the Redis pub/sub listener for real-time reception
+    notifications (no-op when REDIS_URL is not configured)."""
     warm_model()
+    await start_redis_listener()
 
 
-# --- Automatic guest reminders (dinner/checkout/gym) ---
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from app.services.reminder_service import run_reminder_sweep
-
-
-@app.on_event("startup")
-def start_reminder_scheduler():
-    """Fire `run_reminder_sweep` every 15 minutes in the background.
-
-    The sweep is idempotent (guarded by ReminderLog) so overlapping runs
-    are safe.  Hotels without meal times, checkout times, or gym hours
-    simply get no reminders for those categories.
-    """
-    scheduler = AsyncIOScheduler()
-    scheduler.add_job(run_reminder_sweep, "interval", minutes=15)
-    scheduler.start()
+@app.on_event("shutdown")
+async def shutdown_services():
+    await stop_redis_listener()
 
 
 @app.get("/health")

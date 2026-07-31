@@ -17,7 +17,7 @@ class Room(UUIDPKMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "rooms"
-    __table_args__ = (UniqueConstraint("residence_id", "room_number", name="uq_room_per_hotel"),)
+    __table_args__ = (UniqueConstraint("residence_id", "room_number", name="uq_room_per_residence"),)
 
     residence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("residences.id"), nullable=False, index=True)
     room_number: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -25,7 +25,7 @@ class Room(UUIDPKMixin, TimestampMixin, Base):
     is_active: Mapped[bool] = mapped_column(default=True)
 
     # ---- Infos fixes par appartement (configurées une seule fois à la création) ----
-    # Ces champs étaient auparavant sur `Hotel` dans le contexte hôtel.
+    # Ces champs étaient auparavant sur `Residence` dans le contexte résidence.
     # Pour Salamanca, chaque appartement meublé a ses propres caractéristiques.
 
     address: Mapped[str | None] = mapped_column(String(500))
@@ -56,6 +56,10 @@ class Room(UUIDPKMixin, TimestampMixin, Base):
     checkin_time: Mapped[str | None] = mapped_column(String(50))
     checkout_time: Mapped[str | None] = mapped_column(String(50))
 
+    useful_contacts: Mapped[str | None] = mapped_column(Text)
+    """Contacts utiles (nom/téléphone) — texte libre, configuré une fois par
+    appartement : gardien, femme de ménage, service technique, etc."""
+
     building_name: Mapped[str | None] = mapped_column(String(100))
     """Regroupement visuel : "Salamanca 1" ou "Salamanca 2". Sert à grouper
     les appartements dans le dashboard plutôt que de créer une hiérarchie
@@ -66,14 +70,14 @@ class Room(UUIDPKMixin, TimestampMixin, Base):
     au code d'accès (ou en parallèle). Flag pour permettre la désactivation
     si le cadre légal de la location meublée ne l'exige pas."""
 
-    requires_signature: Mapped[bool] = mapped_column(Boolean, default=False)
-    """Si True, le client doit signer le règlement intérieur. À confirmer
-    avec le client — laissé en False par défaut en attendant sa réponse."""
+    requires_signature: Mapped[bool] = mapped_column(Boolean, default=True)
+    """Si True, le client doit signer le règlement intérieur. Confirmé par
+    le client (CLIENT_DECISIONS.md §2) : la signature est obligatoire."""
 
     access_code_reveal_mode: Mapped[str] = mapped_column(
-        String(20), default="immediate"
+        String(20), default="after_identity"
     )
     """Mode d'affichage du code d'accès sur la page client :
-    - "immediate" : visible dès l'ouverture du lien (comportement du brief)
+    - "immediate" : visible dès l'ouverture du lien
     - "after_identity" : visible seulement après le scan de la pièce d'identité
-    """
+    Confirmé par le client (CLIENT_DECISIONS.md §5) : "after_identity"."""

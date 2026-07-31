@@ -7,7 +7,7 @@ depuis les DevTools / Application / Local Storage / supabase.auth.token) :
     python scripts/import_apartments.py \\
         --api-url https://votre-api.com/api/v1 \\
         --token "votre-bearer-token" \\
-        --hotel-id "uuid-de-la-residence" \\
+        --residence-id "uuid-de-la-residence" \\
         --file appartements.json
 
 Format du fichier JSON : un tableau d'objets, chaque objet peut contenir
@@ -85,7 +85,7 @@ def main():
         help="Bearer token d'authentification (supabase auth)",
     )
     parser.add_argument(
-        "--hotel-id",
+        "--residence-id",
         required=True,
         help="UUID de la résidence (residence_id)",
     )
@@ -132,7 +132,7 @@ def main():
         label = f"{apt.get('building_name', '')} — {room_number}" if apt.get("building_name") else room_number
         print(f"  [{i}/{len(apartments)}] {label}... ", end="", flush=True)
 
-        # S'assurer que l'ID d'hôtel est dans le payload (l'API le lira via
+        # S'assurer que l'ID de résidence est dans le payload (l'API le lira via
         # le token JWT, pas depuis le body — mais on inclut pour traçabilité)
         payload = {**apt}
 

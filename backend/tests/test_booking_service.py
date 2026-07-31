@@ -1,0 +1,270 @@
+"""Tests d'intégration pour booking_service.
+
+Utilise SQLite en mémoire avec seulement les tables nécessaires
+(contourne le problème JSONB non supporté par SQLite).
+
+L'envoi d'email (Resend) est mocké pour éviter une API key réelle.
+"""
+
+import os
+# Définir les vars d'env AVANT toute import
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("DATABASE_URL_MIGRATIONS", "sqlite:///:memory:")
+os.environ.setdefault("SUPABASE_URL", "http://localhost:8000")
+os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+os.environ.setdefault("SUPABASE_ANON_KEY", "test-anon-key")
+os.environ.setdefault("SUPABASE_JWT_SECRET", "test-jwt-secret")
+os.environ.setdefault("RESEND_API_KEY", "test-resend-key")
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import create_engine, event, Table, MetaData
+from sqlalchemy.orm import Session
+
+from app.models.checkin import CheckIn, CheckInStatus
+from app.models.guest import Guest
+from app.models.room import Room
+from app.models.residence import Residence
+from app.models.staff_profile import StaffProfile, StaffRole
+from app.schemas.checkin import BookingCreateInput
+from app.services import booking_service
+from app.core.config import settings
+
+
+@pytest.fixture(scope="module")
+def engine():
+    """SQLite in-memory avec seulement les tables nécessaires aux tests."""
+    from app.db.base import Base
+
+    e = create_engine("sqlite:///:memory:", echo=False)
+
+    @event.listens_for(e, "connect")
+    def _set_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    # Créer uniquement les tables utilisées dans ces tests
+    # (Base.metadata.create_all échoue sur JSONB en SQLite)
+    needed = {"residences", "rooms", "guests", "users", "check_ins"}
+    for name, table in Base.metadata.tables.items():
+        if name in needed:
+            table.create(bind=e)
+
+    yield e
+    Base.metadata.drop_all(bind=e)
+
+
+@pytest.fixture
+def db_session(engine):
+    """Session transactionnelle isolée."""
+    conn = engine.connect()
+    trans = conn.begin()
+    session = Session(bind=conn)
+    yield session
+    session.close()
+    trans.rollback()
+    conn.close()
+
+
+@pytest.fixture
+def residence(db_session):
+    r = Residence(id=uuid.uuid4(), name="Test", is_active=True)
+    db_session.add(r)
+    db_session.flush()
+    return r
+
+
+@pytest.fixture
+def room(db_session, residence):
+    rm = Room(
+        id=uuid.uuid4(),
+        room_number="101",
+        residence_id=residence.id,
+        is_active=True,
+        building_name="Test Building",
+    )
+    db_session.add(rm)
+    db_session.flush()
+    return rm
+
+
+@pytest.fixture
+def room2(db_session, residence):
+    rm = Room(
+        id=uuid.uuid4(),
+        room_number="102",
+        residence_id=residence.id,
+        is_active=True,
+    )
+    db_session.add(rm)
+    db_session.flush()
+    return rm
+
+
+@pytest.fixture(autouse=True)
+def mock_email():
+    """Mocke l'envoi d'email pour tous les tests."""
+    with patch("app.services.booking_service.email_service.send_booking_link_email") as m:
+        m.return_value = {"message_id": "test-msg"}
+        yield m
+
+
+def make_payload(room_id, **kw):
+    defaults = dict(
+        room_id=room_id,
+        access_code="1234#5678",
+        guest_name="Jean Dupont",
+        guest_phone="+33612345678",
+        guest_email="jean@example.com",
+        number_of_guests=2,
+    )
+    defaults.update(kw)
+    return BookingCreateInput(**defaults)
+
+
+# ===========================================================================
+# Tests
+# ===========================================================================
+
+
+class TestCreateBooking:
+    def test_creates_booking_and_guest(self, db_session, residence, room):
+        """Une réservation est créée avec les infos fournies."""
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        assert c.id is not None
+        assert c.residence_id == residence.id
+        assert c.room_id == room.id
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.access_code == "1234#5678"
+        assert c.guest_phone == "+33612345678"
+        assert c.guest_email == "jean@example.com"
+        assert c.number_of_guests == 2
+        assert c.link_token is not None
+        assert c.delivery_status == "email_sent"
+
+        # Guest créé (nom scindé en prénom + nom)
+        g = db_session.query(Guest).filter(Guest.id == c.guest_id).first()
+        assert g is not None
+        assert g.first_name == "Jean"
+        assert g.last_name == "Dupont"
+        assert g.phone == "+33612345678"
+
+    def test_reuses_guest_with_same_phone(self, db_session, residence, room, room2):
+        """Même téléphone sur des rooms différentes → même Guest."""
+        c1 = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c2 = booking_service.create_booking(db_session, residence.id, None, make_payload(room2.id))
+        assert c1.guest_id == c2.guest_id
+
+    def test_duplicate_raises(self, db_session, residence, room):
+        """Réservation active sur une même room → DuplicateBookingError."""
+        booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        with pytest.raises(booking_service.DuplicateBookingError):
+            booking_service.create_booking(db_session, residence.id, None, make_payload(room.id, guest_phone="+33699999999", guest_email="other@e.com"))
+
+
+class TestUpdateBooking:
+    def test_updates_fields(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        u = booking_service.update_booking(
+            db_session, residence.id, c.id,
+            guest_phone="+33699999999",
+            guest_email="u@e.com",
+            guest_name="Updated",
+            access_code="0000#1111",
+            number_of_guests=3,
+        )
+        assert u.guest_phone == "+33699999999"
+        assert u.guest_email == "u@e.com"
+        assert u.access_code == "0000#1111"
+        assert u.number_of_guests == 3
+        g = db_session.query(Guest).filter(Guest.id == c.guest_id).first()
+        assert g.phone == "+33699999999"
+        assert g.first_name == "Updated"
+
+    def test_update_completed_raises(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c.status = CheckInStatus.COMPLETED
+        db_session.flush()
+        with pytest.raises(ValueError):
+            booking_service.update_booking(db_session, residence.id, c.id, guest_phone="+33600000000")
+
+    def test_update_nonexistent_raises(self, db_session, residence):
+        with pytest.raises(booking_service.BookingNotFoundError):
+            booking_service.update_booking(db_session, residence.id, uuid.uuid4(), guest_phone="+33600000000")
+
+
+class TestCancelBooking:
+    def test_cancels_and_invalidates_link(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        cancelled = booking_service.cancel_booking(db_session, residence.id, c.id)
+        assert cancelled.status == CheckInStatus.CANCELLED
+        assert cancelled.link_token is None
+
+    def test_cancel_completed_raises(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c.status = CheckInStatus.COMPLETED
+        db_session.flush()
+        with pytest.raises(ValueError):
+            booking_service.cancel_booking(db_session, residence.id, c.id)
+
+
+class TestGetBookingForGuest:
+    def test_finds_by_token(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        found = booking_service.get_booking_for_guest(db_session, c.link_token)
+        assert found is not None
+        assert found.id == c.id
+
+    def test_expired_returns_none(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        past = datetime.now(timezone.utc) - timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS + 1)
+        c.created_at = past
+        db_session.flush()
+        found = booking_service.get_booking_for_guest(db_session, c.link_token)
+        assert found is None
+
+    def test_completed_never_expires(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c.status = CheckInStatus.COMPLETED
+        past = datetime.now(timezone.utc) - timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS + 1)
+        c.created_at = past
+        db_session.flush()
+        found = booking_service.get_booking_for_guest(db_session, c.link_token)
+        assert found is not None
+
+    def test_wrong_token_returns_none(self, db_session):
+        found = booking_service.get_booking_for_guest(db_session, "nonexistent")
+        assert found is None
+
+
+class TestResend:
+    def test_resend_updates_status(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        r = booking_service.resend_booking_link(db_session, residence.id, c.id)
+        assert r.delivery_status == "email_resent"
+
+    def test_resend_cancelled_raises(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        booking_service.cancel_booking(db_session, residence.id, c.id)
+        with pytest.raises(ValueError):
+            booking_service.resend_booking_link(db_session, residence.id, c.id)
+
+
+class TestConflict:
+    def test_no_conflict_with_completed(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c.status = CheckInStatus.COMPLETED
+        db_session.flush()
+        assert booking_service.has_conflicting_booking(db_session, residence.id, room.id) is None
+
+    def test_conflict_with_active(self, db_session, residence, room):
+        booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        assert booking_service.has_conflicting_booking(db_session, residence.id, room.id) is not None
+
+    def test_exclude_own_booking(self, db_session, residence, room):
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        assert booking_service.has_conflicting_booking(db_session, residence.id, room.id, exclude_booking_id=c.id) is None

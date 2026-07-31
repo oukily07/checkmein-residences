@@ -31,12 +31,3 @@ class ResidenceOut(BaseModel):
     is_active: bool
 
 
-class ResidencePublicOut(BaseModel):
-    """Subset exposed on the unauthenticated guest welcome page."""
-    model_config = ConfigDict(from_attributes=True)
-
-    name: str
-    logo_url: str | None
-    welcome_message: str | None
-    reception_phone: str | None
-    emergency_contact: str | None

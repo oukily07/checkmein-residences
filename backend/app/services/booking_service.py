@@ -16,6 +16,7 @@ RÉFÉRENCE CLIENT (réponses Salamanca) :
 
 import logging
 import secrets
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -25,9 +26,51 @@ from app.core.config import settings
 from app.models.checkin import CheckIn, CheckInStatus
 from app.models.guest import Guest
 from app.schemas.checkin import BookingCreateInput
-from app.services import email_service, messaging_service
+from app.services import email_service
 
 logger = logging.getLogger(__name__)
+
+# Nombre de tentatives d'envoi d'email avant d'abandonner
+_EMAIL_RETRY_COUNT = 2
+_EMAIL_RETRY_DELAY_SECONDS = 0.5
+
+
+def _send_email_with_retry(
+    send_fn: callable,
+    checkin_id: uuid.UUID,
+    room_number: str,
+    max_retries: int = _EMAIL_RETRY_COUNT,
+) -> None:
+    """Envoie un email avec tentatives de réessai en cas d'échec transitoire.
+
+    Args:
+        send_fn: Fonction sans argument qui exécute l'envoi.
+        checkin_id: Identifiant de la réservation (pour logging).
+        room_number: Numéro de l'appartement (pour logging).
+        max_retries: Nombre de tentatives maximum (y compris la première).
+
+    Raises:
+        Exception: Si toutes les tentatives échouent.
+    """
+    last_error = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            send_fn()
+            return  # Succès — on sort
+        except Exception as e:
+            last_error = e
+            if attempt < max_retries:
+                logger.warning(
+                    "Email send attempt %d/%d failed for checkin=%s room=%s: %s — retrying...",
+                    attempt, max_retries, checkin_id, room_number, e,
+                )
+                time.sleep(_EMAIL_RETRY_DELAY_SECONDS)
+            else:
+                logger.error(
+                    "Email send failed after %d attempts for checkin=%s room=%s: %s",
+                    max_retries, checkin_id, room_number, e,
+                )
+                raise  # Ré-émet la dernière exception
 
 # Statuts qui représentent une réservation "active" sur un appartement.
 # Une même room peut avoir plusieurs réservations COMPLETED dans le temps.
@@ -54,6 +97,12 @@ class BookingLinkExpiredError(Exception):
 
 class BookingSendError(Exception):
     """Échec de l'envoi de l'email (canal principal)."""
+
+
+def _split_guest_name(full_name: str) -> tuple[str, str | None]:
+    """Split 'Jean Dupont' → ('Jean', 'Dupont'), 'Jean' → ('Jean', None)."""
+    parts = full_name.strip().rsplit(" ", 1)
+    return (parts[0], parts[1]) if len(parts) > 1 else (parts[0], None)
 
 
 # ---- Utilitaires de vérification de conflit ----
@@ -108,7 +157,13 @@ def is_booking_link_expired(checkin: CheckIn) -> bool:
         return False if checkin.status == CheckInStatus.COMPLETED else True
 
     now = datetime.now(timezone.utc)
-    age = now - checkin.created_at
+    created_at = checkin.created_at
+    # SQLite (et certains drivers) renvoient un datetime "naïf" même pour
+    # DateTime(timezone=True) — normaliser pour éviter un TypeError lors de
+    # la soustraction avec `now` (qui est timezone-aware).
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    age = now - created_at
     return age > _VALIDITY_WINDOW
 
 
@@ -153,11 +208,13 @@ def create_booking(
         .first()
     )
     if not guest:
+        _first_name, _last_name = _split_guest_name(payload.guest_name)
         guest = Guest(
             residence_id=residence_id,
             phone=payload.guest_phone,
             email=payload.guest_email,
-            first_name=payload.guest_name,  # rempli par l'hôte, personnalise l'email
+            first_name=_first_name,
+            last_name=_last_name,
         )
         db.add(guest)
         db.flush()
@@ -166,7 +223,9 @@ def create_booking(
         if payload.guest_email and not guest.email:
             guest.email = payload.guest_email
         if payload.guest_name and not guest.first_name:
-            guest.first_name = payload.guest_name
+            _first_name, _last_name = _split_guest_name(payload.guest_name)
+            guest.first_name = _first_name
+            guest.last_name = _last_name
 
     # 3. Créer le CheckIn (réservation)
     link_token = _generate_link_token()
@@ -185,9 +244,13 @@ def create_booking(
     db.add(checkin)
     db.flush()
 
-    # 4. Envoyer le lien par EMAIL (canal principal — Resend)
+    # 4. Envoyer le lien par EMAIL (canal principal — Resend) avec retry
     try:
-        _send_booking_link_email(db, checkin, guest)
+        _send_email_with_retry(
+            lambda: _send_booking_link_email(db, checkin, guest),
+            checkin.id,
+            str(payload.room_id),
+        )
         checkin.status = CheckInStatus.LINK_SENT
         checkin.sent_at = datetime.now(timezone.utc)
         checkin.delivery_status = "email_sent"
@@ -196,6 +259,7 @@ def create_booking(
             "Email failed for checkin=%s room=%s: %s",
             checkin.id, payload.room_id, email_err,
         )
+        checkin.status = CheckInStatus.LINK_FAILED
         checkin.delivery_status = "email_failed"
 
     db.commit()
@@ -229,6 +293,7 @@ def _send_booking_link_email(
         guest_name=guest_name,
         residence_name=None,  # will use default from settings
         access_code=None,  # access code is hidden until ID verification on the client page
+        lang=checkin.language,  # None → français (le guest n'a pas encore choisi)
     )
 
     logger.info(
@@ -266,14 +331,20 @@ def resend_booking_link(
     if not guest:
         raise BookingNotFoundError("Client introuvable")
 
-    # Ré-envoyer par email
+    # Ré-envoyer par email (avec retry)
     try:
-        _send_booking_link_email(db, checkin, guest)
+        _send_email_with_retry(
+            lambda: _send_booking_link_email(db, checkin, guest),
+            checkin.id,
+            str(checkin.room_id),
+        )
         checkin.status = CheckInStatus.LINK_SENT
         checkin.sent_at = datetime.now(timezone.utc)
         checkin.delivery_status = "email_resent"
     except Exception as e:
+        checkin.status = CheckInStatus.LINK_FAILED
         checkin.delivery_status = "email_failed"
+        db.commit()
         raise BookingSendError(f"L'envoi par email a échoué : {e}") from e
 
     db.commit()
@@ -317,7 +388,9 @@ def update_booking(
     if guest_name is not None:
         guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
         if guest:
-            guest.first_name = guest_name
+            _first_name, _last_name = _split_guest_name(guest_name)
+            guest.first_name = _first_name
+            guest.last_name = _last_name
     if access_code is not None:
         checkin.access_code = access_code
     if number_of_guests is not None:

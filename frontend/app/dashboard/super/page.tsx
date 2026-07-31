@@ -3,11 +3,13 @@
 import { useEffect, useState, useCallback } from "react";
 import { api, SuperResidence, ResetPasswordResult } from "@/lib/api";
 import { Badge, Button, Toast, PageSkeleton } from "@/components/ui";
+import { useI18n } from "@/lib/i18n/I18nProvider";
 
 type ToastType = "success" | "error";
 
 export default function SuperAdminPage() {
-  const [hotels, setHotels] = useState<SuperResidence[]>([]);
+  const { locale } = useI18n();
+  const [residences, setResidences] = useState<SuperResidence[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: ToastType } | null>(null);
@@ -28,8 +30,8 @@ export default function SuperAdminPage() {
     setError(null);
     api
       .listResidences()
-      .then((res) => setHotels(res.hotels))
-      .catch(() => setError("Impossible de charger les hôtels"))
+      .then((res) => setResidences(res.residences))
+      .catch(() => setError("Impossible de charger les résidences"))
       .finally(() => setLoading(false));
   }, []);
 
@@ -40,7 +42,7 @@ export default function SuperAdminPage() {
     setError(null);
     try {
       const res = await api.toggleResidenceService(residenceId, !currentActive);
-      setHotels((prev) => prev.map((h) => (h.id === residenceId ? { ...h, is_active: res.is_active } : h)));
+      setResidences((prev) => prev.map((r) => (r.id === residenceId ? { ...r, is_active: res.is_active } : r)));
       setToast({ msg: `Service ${res.is_active ? "activé" : "désactivé"} pour ${res.residence_name}`, type: "success" });
     } catch {
       setToast({ msg: "Échec du changement de statut", type: "error" });
@@ -79,24 +81,24 @@ export default function SuperAdminPage() {
         admin_email: createEmail.trim(),
         admin_full_name: createFullName.trim(),
       });
-      setToast({ msg: `Hôtel "${createName}" créé — invitation envoyée à ${createEmail}`, type: "success" });
+      setToast({ msg: `Résidence "${createName}" créée — invitation envoyée à ${createEmail}`, type: "success" });
       setShowCreate(false);
       setCreateName("");
       setCreateEmail("");
       setCreateFullName("");
       load();
     } catch {
-      setToast({ msg: "Échec de la création de l'hôtel", type: "error" });
+      setToast({ msg: "Échec de la création de la résidence", type: "error" });
     } finally {
       setCreating(false);
     }
   }
 
   function fmtDate(iso: string) {
-    return new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+    return new Date(iso).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
   }
 
-  const activeCount = residences.filter((h) => h.is_active).length;
+  const activeCount = residences.filter((r) => r.is_active).length;
 
   return (
     <div className="max-w-5xl animate-reveal space-y-6">
@@ -109,19 +111,19 @@ export default function SuperAdminPage() {
             Super Admin
           </h1>
           <p className="concierge-label mt-1">
-            {residences.length} hôtel{residences.length !== 1 ? "s" : ""} · {activeCount} actif{activeCount !== 1 ? "s" : ""}
+            {residences.length} résidence{residences.length !== 1 ? "s" : ""} · {activeCount} actif{activeCount !== 1 ? "s" : ""}
             {residences.length - activeCount > 0 && ` · ${residences.length - activeCount} désactivé${residences.length - activeCount !== 1 ? "s" : ""}`}
           </p>
         </div>
         <Button
           icon={
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
             </svg>
           }
           onClick={() => setShowCreate(true)}
         >
-          Nouvel hôtel
+          Nouvelle résidence
         </Button>
       </div>
 
@@ -130,7 +132,7 @@ export default function SuperAdminPage() {
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           <div className="bg-linen rounded-seal shadow-card p-5 card-hover border border-stone/70">
             <p className="text-2xl lg:text-3xl font-display text-ink tracking-tight">{residences.length}</p>
-            <p className="concierge-label mt-1">Total hôtels</p>
+            <p className="concierge-label mt-1">Total résidences</p>
           </div>
           <div className="bg-linen rounded-seal shadow-card p-5 card-hover border border-stone/70">
             <p className="text-2xl lg:text-3xl font-display text-ink tracking-tight">{activeCount}</p>
@@ -146,30 +148,30 @@ export default function SuperAdminPage() {
       {/* Error */}
       {error && (
         <div className="flex items-center gap-2 bg-clay-mist border border-clay/20 rounded-seal-sm px-4 py-3 text-sm text-clay-dark">
-          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <svg aria-hidden="true" className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
           </svg>
           {error}
         </div>
       )}
 
-      {/* Create hotel modal */}
+      {/* Create residence modal */}
       {showCreate && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
           <div className="bg-linen rounded-seal p-6 w-full max-w-md shadow-elevated border border-stone/70">
             <div className="seal-ring w-10 h-10 mb-3">
-              <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+              <svg aria-hidden="true" className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
               </svg>
             </div>
-            <h2 className="text-lg font-semibold text-ink mb-4">Créer un hôtel + premier admin</h2>
-            <form onSubmit={handleCreateHotel} className="flex flex-col gap-3">
+            <h2 className="text-lg font-semibold text-ink mb-4">Créer une résidence + premier admin</h2>
+            <form onSubmit={handleCreateResidence} className="flex flex-col gap-3">
               <label className="flex flex-col gap-1.5 text-sm">
-                <span className="font-medium text-ink/70">Nom de l&apos;hôtel *</span>
+                <span className="font-medium text-ink/70">Nom de la résidence *</span>
                 <input
                   value={createName}
                   onChange={(e) => setCreateName(e.target.value)}
-                  placeholder="Riad Al Fassia"
+                  placeholder="Résidences Salamanca"
                   required
                   className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
                 />
@@ -180,7 +182,7 @@ export default function SuperAdminPage() {
                   type="email"
                   value={createEmail}
                   onChange={(e) => setCreateEmail(e.target.value)}
-                  placeholder="admin@riad.com"
+                  placeholder="admin@residence.com"
                   required
                   className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
                 />
@@ -209,7 +211,7 @@ export default function SuperAdminPage() {
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
           <div className="bg-linen rounded-seal p-6 w-full max-w-md shadow-elevated border border-stone/70">
             <div className="seal-ring w-10 h-10 mb-3">
-              <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+              <svg aria-hidden="true" className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 5.25a3 3 0 013 3m3 0a6 6 0 01-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1121.75 8.25z" />
               </svg>
             </div>
@@ -233,35 +235,35 @@ export default function SuperAdminPage() {
         </div>
       )}
 
-      {/* Hotel list */}
+      {/* Residence list */}
       <div className="space-y-3">
         {loading ? (
           <PageSkeleton header={false} stats={false} list={true} />
         ) : residences.length === 0 ? (
           <div className="bg-linen rounded-seal shadow-card p-10 text-center border border-stone/70">
             <div className="seal-ring w-16 h-16 mx-auto mb-4">
-              <svg className="w-8 h-8 text-brass/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+              <svg aria-hidden="true" className="w-8 h-8 text-brass/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
               </svg>
             </div>
-            <p className="text-ink/70 text-sm font-medium">Aucun hôtel</p>
-            <p className="text-ink/40 text-xs mt-1">Créez votre premier hôtel pour commencer.</p>
+            <p className="text-ink/70 text-sm font-medium">Aucune résidence</p>
+            <p className="text-ink/40 text-xs mt-1">Créez votre première résidence pour commencer.</p>
           </div>
         ) : (
-          residences.map((hotel, idx) => (
+          residences.map((r, idx) => (
             <div
-              key={hotel.id}
+              key={r.id}
               className="bg-linen rounded-seal shadow-card p-4 card-hover border border-stone/70"
               style={{ animation: `rise 0.3s ease-out ${idx * 40}ms both` }}
             >
               <div className="flex items-center gap-4">
                 {/* Logo */}
-                {hotel.logo_url ? (
+                {r.logo_url ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={hotel.logo_url} alt="" className="w-10 h-10 rounded-seal-sm object-contain border border-stone/70 shrink-0" />
+                  <img src={r.logo_url} alt="" className="w-10 h-10 rounded-seal-sm object-contain border border-stone/70 shrink-0" />
                 ) : (
                   <div className="w-10 h-10 rounded-seal-sm bg-brass/10 flex items-center justify-center text-brass shrink-0">
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                    <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
                     </svg>
                   </div>
@@ -270,36 +272,36 @@ export default function SuperAdminPage() {
                 {/* Info */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <p className="font-medium text-sm text-ink truncate">{hotel.name}</p>
-                    <Badge variant={hotel.is_active ? "success" : "error"} dot size="sm">
-                      {hotel.is_active ? "Actif" : "Désactivé"}
+                    <p className="font-medium text-sm text-ink truncate">{r.name}</p>
+                    <Badge variant={r.is_active ? "success" : "error"} dot size="sm">
+                      {r.is_active ? "Actif" : "Désactivé"}
                     </Badge>
                   </div>
                   <p className="text-xs text-ink/40 mt-0.5">
-                    {hotel.admin_count} admin{hotel.admin_count !== 1 ? "s" : ""} ·{" "}
-                    {hotel.room_count} chambre{hotel.room_count !== 1 ? "s" : ""} ·{" "}
-                    {hotel.checkin_count_24h} arrivée{hotel.checkin_count_24h !== 1 ? "s" : ""} aujourd&apos;hui ·{" "}
-                    Créé le {fmtDate(hotel.created_at)}
+                    {r.admin_count} admin{r.admin_count !== 1 ? "s" : ""} ·{" "}
+                    {r.room_count} appartement{r.room_count !== 1 ? "s" : ""} ·{" "}
+                    {r.checkin_count_24h} arrivée{r.checkin_count_24h !== 1 ? "s" : ""} aujourd&apos;hui ·{" "}
+                    Créé le {fmtDate(r.created_at)}
                   </p>
                 </div>
 
                 {/* Actions */}
                 <div className="flex items-center gap-2 shrink-0">
                   <Button
-                    variant={hotel.is_active ? "danger" : "secondary"}
+                    variant={r.is_active ? "danger" : "secondary"}
                     size="sm"
-                    onClick={() => handleToggle(hotel.id, hotel.is_active)}
-                    disabled={togglingId === hotel.id}
-                    loading={togglingId === hotel.id}
+                    onClick={() => handleToggle(r.id, r.is_active)}
+                    disabled={togglingId === r.id}
+                    loading={togglingId === r.id}
                   >
-                    {hotel.is_active ? "Désactiver" : "Activer"}
+                    {r.is_active ? "Désactiver" : "Activer"}
                   </Button>
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => handleResetPassword(hotel.id)}
-                    disabled={resettingId === hotel.id}
-                    loading={resettingId === hotel.id}
+                    onClick={() => handleResetPassword(r.id)}
+                    disabled={resettingId === r.id}
+                    loading={resettingId === r.id}
                   >
                     Réinit. mot de passe
                   </Button>

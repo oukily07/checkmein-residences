@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -22,6 +22,19 @@ class BookingCreateInput(BaseModel):
     guest_phone: str = Field(..., min_length=8, max_length=16, description="Numéro de téléphone du client")
     guest_email: EmailStr = Field(..., description="Email du client — obligatoire, canal d'envoi du lien")
     number_of_guests: int = Field(default=1, ge=1, le=20)
+
+
+class BookingUpdateInput(BaseModel):
+    """Payload pour la modification d'une réservation (PATCH /reservations/{id}).
+
+    Tous les champs sont optionnels — seuls les champs fournis sont mis à jour.
+    """
+    room_id: uuid.UUID | None = None
+    access_code: str | None = Field(default=None, min_length=1, max_length=50)
+    guest_name: str | None = Field(default=None, min_length=1, max_length=255)
+    guest_phone: str | None = Field(default=None, min_length=8, max_length=16)
+    guest_email: EmailStr | None = None
+    number_of_guests: int | None = Field(default=None, ge=1, le=20)
 
 
 class BookingOut(BaseModel):
@@ -51,6 +64,7 @@ class BookingListOut(BaseModel):
 
     id: uuid.UUID
     room_number: str
+    building_name: str | None = None
     guest_first_name: str | None
     guest_last_name: str | None
     guest_phone: str
@@ -64,9 +78,56 @@ class BookingListOut(BaseModel):
     created_at: datetime
 
 
-class CheckInStart(BaseModel):
-    """Kicks off a check-in once the QR is scanned and the room+hotel are resolved."""
-    room_code: str
+class BookingDetailOut(BaseModel):
+    """Détail complet d'une réservation pour la page détail."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    room_id: uuid.UUID
+    guest_id: uuid.UUID
+    created_by_staff_id: uuid.UUID | None
+    status: CheckInStatus
+    number_of_guests: int
+    access_code: str
+    guest_phone: str
+    guest_email: str | None
+    sent_at: datetime | None
+    delivery_status: str | None
+    booking_url: str | None
+    arrival_time: datetime | None
+    created_at: datetime
+    updated_at: datetime | None
+
+    # Renseignements client
+    guest_first_name: str | None
+    guest_last_name: str | None
+
+    # Appartement
+    room_number: str
+    building_name: str | None
+    floor: str | None
+    address: str | None
+    wifi_name: str | None
+    wifi_password: str | None
+    checkin_time: str | None
+    checkout_time: str | None
+    parking_info: str | None
+
+    # Statuts
+    identity_verified: bool
+    signed: bool
+    identity_doc_type: str | None
+    identity_doc_number: str | None
+    identity_confirmed_at: datetime | None
+
+
+class PaginatedBookingList(BaseModel):
+    """Liste paginée des réservations."""
+    items: list[BookingListOut]
+    total: int
+    page: int
+    per_page: int
+    total_pages: int
 
 
 class CheckInOut(BaseModel):

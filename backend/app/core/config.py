@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     RATE_LIMIT_CHECKIN_START: str = "5/minute"
     RATE_LIMIT_CHECKIN_IDENTITY: str = "10/minute"
 
+    # --- Real-time notifications (Redis pub/sub) ---
+    # Vide / absent → notifications en mémoire (mono-process). Définir une
+    # URL Redis (ex. "redis://localhost:6379/0") dès que le backend tourne
+    # avec plusieurs workers/processus, pour que les notifications WebSocket
+    # traversent les frontières de processus (voir notification_service.py).
+    REDIS_URL: str | None = None
+
     # --- Booking link lifetime ---
     # Le lien de réservation expire après cette durée fixe depuis sa création.
     # Comme il n'y a pas de dates de séjour (horaires fixes par appartement),

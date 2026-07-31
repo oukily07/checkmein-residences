@@ -22,10 +22,11 @@ class RoomCreate(BaseModel):
     residence_guide: str | None = None
     checkin_time: str | None = None
     checkout_time: str | None = None
+    useful_contacts: str | None = None
     building_name: str | None = None
     requires_identity_scan: bool = True
-    requires_signature: bool = False
-    access_code_reveal_mode: str = "immediate"
+    requires_signature: bool = True
+    access_code_reveal_mode: str = "after_identity"
 
 
 class RoomUpdate(BaseModel):
@@ -40,6 +41,7 @@ class RoomUpdate(BaseModel):
     residence_guide: str | None = None
     checkin_time: str | None = None
     checkout_time: str | None = None
+    useful_contacts: str | None = None
     building_name: str | None = None
     requires_identity_scan: bool | None = None
     requires_signature: bool | None = None
@@ -54,6 +56,7 @@ class RoomOut(BaseModel):
     room_number: str
     floor: str | None
     is_active: bool
+    is_occupied: bool = False
 
     # Infos fixes par appartement
     address: str | None
@@ -66,21 +69,17 @@ class RoomOut(BaseModel):
     residence_guide: str | None
     checkin_time: str | None
     checkout_time: str | None
+    useful_contacts: str | None
     building_name: str | None
     requires_identity_scan: bool
     requires_signature: bool
     access_code_reveal_mode: str
 
 
-class RoomWithQR(RoomOut):
-    qr_code: str | None
-    qr_url: str | None
-
-
 class RoomOccupantOut(BaseModel):
     """Room info plus the current guest occupying it, if any."""
 
-    room: RoomWithQR
+    room: RoomOut
     occupant: GuestOut | None = None
     checkin_status: CheckInStatus | None = None
     checkin_id: uuid.UUID | None = None

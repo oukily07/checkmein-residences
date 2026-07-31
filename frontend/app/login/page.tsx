@@ -33,7 +33,7 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="min-h-screen bg-stone flex flex-col">
+    <main className="min-h-screen flex flex-col" style={{ backgroundColor: "#F7F4EE" }}>
       {/* Wax seal decorative bar */}
       <div className="h-1 bg-seal-gradient opacity-80" />
 
@@ -77,8 +77,8 @@ export default function LoginPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="vous@hotel.com"
-                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-3 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                  placeholder="vous@residence.com"
+                  className="border border-stone/80 rounded-seal-sm px-4 py-3 bg-linen focus:border-ink/30 focus:ring-2 focus:ring-ink/10 transition-all"
                 />
               </label>
 
@@ -90,7 +90,7 @@ export default function LoginPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-3 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                  className="border border-stone/80 rounded-seal-sm px-4 py-3 bg-linen focus:border-ink/30 focus:ring-2 focus:ring-ink/10 transition-all"
                 />
               </label>
 
@@ -116,7 +116,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="mt-1 bg-brass hover:bg-brass-dark text-linen font-medium py-3.5 rounded-seal transition-all shadow-button active:scale-[0.98] disabled:opacity-40 disabled:transform-none disabled:shadow-none"
+                className="mt-1 bg-[#0F172A] hover:bg-[#1e293b] text-white font-medium py-3.5 rounded-full transition-all active:scale-[0.98] disabled:opacity-40 disabled:transform-none"
               >
                 {loading ? (
                   <span className="flex items-center justify-center gap-2">

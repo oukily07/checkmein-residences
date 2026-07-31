@@ -413,7 +413,7 @@ def _parse_td1_fields(lines: list[str]) -> dict:
 # ---------------------------------------------------------------------------
 
 # Mapping of MRZ issuing-state codes to readable nationality names.
-# ISO 3166-1 alpha-3 codes — only the most common for hotel guests.
+# ISO 3166-1 alpha-3 codes — only the most common for residence guests.
 _NATIONALITY_NAMES: dict[str, str] = {
     "MAR": "Moroccan",
     "FRA": "French",

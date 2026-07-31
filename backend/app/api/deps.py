@@ -46,7 +46,7 @@ def get_current_residence_id(current_user: CurrentUser = Depends(get_current_use
     if current_user.role == StaffRole.SUPER_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Super admin must specify a target hotel explicitly (not implemented in this scaffold)",
+            detail="Super admin must specify a target residence explicitly (not implemented in this scaffold)",
         )
     if not current_user.residence_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not attached to a residence")

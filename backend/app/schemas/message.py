@@ -71,16 +71,6 @@ class SendTemplateMessageInput(BaseModel):
     parameters: Optional[Dict[str, Any]] = None
 
 
-class InboundWebhookPayload(BaseModel):
-    """Infobip inbound message webhook payload."""
-    results: List[Dict[str, Any]]
-
-
-class DeliveryReportWebhookPayload(BaseModel):
-    """Infobip delivery report webhook payload."""
-    results: List[Dict[str, Any]]
-
-
 class ThreadListOut(BaseModel):
     """Paginated list of threads."""
     threads: List[MessageThreadOut]
@@ -89,6 +79,3 @@ class ThreadListOut(BaseModel):
     page_size: int
 
 
-class WebhookVerificationResponse(BaseModel):
-    """Response for webhook verification (if needed by provider)."""
-    challenge: Optional[str] = None

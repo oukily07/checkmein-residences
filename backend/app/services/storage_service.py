@@ -1,6 +1,6 @@
 """Supabase Storage, via the service-role client. Identity documents and
 signatures are guest PII — those buckets must be private, accessed only
-through short-lived signed URLs, never public bucket paths. Hotel logos are
+through short-lived signed URLs, never public bucket paths. Residence logos are
 fine as a public bucket since they're just branding assets.
 
 Buckets + RLS policies are created in backend/supabase/schema.sql — run
@@ -28,9 +28,18 @@ def get_signed_url(bucket: str, path: str, expires_in: int = SIGNED_URL_EXPIRY_S
     return result["signedURL"]
 
 
-def upload_identity_image(residence_id: uuid.UUID, checkin_id: uuid.UUID, image_bytes: bytes) -> str:
-    path = f"{residence_id}/{checkin_id}/{uuid.uuid4()}.jpg"
+def upload_identity_image(residence_id: uuid.UUID, checkin_id: uuid.UUID, image_bytes: bytes, side: str = "front") -> str:
+    path = f"{residence_id}/{checkin_id}/{side}_{uuid.uuid4()}.jpg"
     return _upload(settings.SUPABASE_BUCKET_IDENTITY, path, image_bytes, "image/jpeg")
+
+
+def delete_identity_image(bucket: str, path: str) -> None:
+    """Supprime une image du bucket identity. Best-effort — ne raise pas."""
+    try:
+        client = get_supabase_admin()
+        client.storage.from_(bucket).remove([path])
+    except Exception:
+        pass
 
 
 def upload_signature_image(residence_id: uuid.UUID, checkin_id: uuid.UUID, image_base64: str) -> str:

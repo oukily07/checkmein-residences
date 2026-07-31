@@ -66,8 +66,8 @@ def list_threads(
     page_size: int = 20,
     db: Session = Depends(get_db),
 ):
-    """List all message threads for the current hotel."""
-    threads, total = messaging_service.get_threads_for_hotel(
+    """List all message threads for the current residence."""
+    threads, total = messaging_service.get_threads_for_residence(
         db, residence_id, status=status, page=page, page_size=page_size
     )
 
@@ -88,7 +88,7 @@ def list_threads(
                 unread_count=thread.unread_count,
                 created_at=thread.created_at,
                 updated_at=thread.updated_at,
-                guest_name=f"{guest.first_name} {guest.last_name}" if guest else None,
+                guest_name=f"{guest.first_name or ''} {guest.last_name or ''}".strip() or None if guest else None,
                 guest_phone=guest.phone if guest else None,
             )
         )
@@ -145,7 +145,7 @@ def get_thread(
         unread_count=thread.unread_count,
         created_at=thread.created_at,
         updated_at=thread.updated_at,
-        guest_name=f"{guest.first_name} {guest.last_name}" if guest else None,
+        guest_name=f"{guest.first_name or ''} {guest.last_name or ''}".strip() or None if guest else None,
         guest_phone=guest.phone if guest else None,
         messages=messages_out,
     )

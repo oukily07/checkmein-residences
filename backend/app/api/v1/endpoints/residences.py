@@ -14,12 +14,12 @@ router = APIRouter()
 
 
 @router.get("/me", response_model=ResidenceOut)
-def get_my_hotel(residence_id: uuid.UUID = Depends(get_current_residence_id), db: Session = Depends(get_db)):
-    return residence_service.get_hotel(db, residence_id)
+def get_my_residence(residence_id: uuid.UUID = Depends(get_current_residence_id), db: Session = Depends(get_db)):
+    return residence_service.get_residence(db, residence_id)
 
 
 @router.patch("/me", response_model=ResidenceOut)
-def update_my_hotel(
+def update_my_residence(
     payload: ResidenceSettingsUpdate,
     residence_id: uuid.UUID = Depends(get_current_residence_id),
     _admin: CurrentUser = Depends(require_role(StaffRole.ADMIN)),

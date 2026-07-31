@@ -1,5 +1,5 @@
 {
-  "welcome_title": "Welcome to {hotel} 👋",
+  "welcome_title": "Welcome to {residence} 👋",
   "welcome_subtitle": "Complete your digital check-in",
   "welcome_start": "Complete Check-In",
 
@@ -66,7 +66,7 @@
   "step_done_reception": "Contact Reception",
   "step_done_housekeeping": "Request Housekeeping",
   "step_done_room_service": "Order Room Service",
-  "step_done_hotel_info": "View Hotel Information",
+  "step_done_residence_info": "View Residence Information",
 
   "qr_invalid": "This QR code isn't valid or is no longer active. Please contact reception.",
   "language_select": "Language",
@@ -89,5 +89,34 @@
   "reception": "Reception",
   "emergency": "Emergency",
 
-  "saving": "Saving..."
+  "address": "Address",
+  "arrival": "Arrival",
+  "parking": "Parking",
+  "guide": "Guide",
+  "house_rules": "House rules",
+  "access_code_label": "Your access code",
+  "scan_to_unlock": "Scan your ID to unlock the code",
+  "scan_my_id": "Scan my ID",
+  "view_on_google_maps": "View on Google Maps",
+  "scan_for_info": "Scan your ID to access all the information about your apartment.",
+  "qr_invalid_contact": "Please contact your host.",
+  "password_label": "Password: {password}",
+  "view_apartment_info": "View apartment info",
+  "step_done_load_error": "Could not load your booking details.",
+  "step_done_email_sent": "A summary email has been sent to you with all the information.",
+  "step_identity_file_too_large": "The file is too large — maximum 10 MB",
+  "step_identity_back_capture_title": "✓ Front scanned — now capture the BACK",
+  "step_identity_back_capture_hint": "Turn your ID over to scan the back (the side with the barcode / MRZ).",
+  "step_identity_scan_back": "Scan the back",
+  "step_identity_skip_back": "Skip the back (go to confirmation)",
+  "step_identity_mismatch_title": "Some details don't match your document",
+  "step_identity_mismatch_hint": "The fields highlighted below differ from what we read on your ID. You can correct them, or continue anyway — it won't block your check-in.",
+  "step_identity_continue_anyway": "Continue anyway",
+
+  "saving": "Saving...",
+
+  "time_just_now": "just now",
+  "time_min_ago": "{n} min ago",
+  "time_h_ago": "{n}h ago",
+  "time_d_ago": "{n}d ago"
 }

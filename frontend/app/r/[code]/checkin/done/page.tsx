@@ -7,13 +7,16 @@ import { api, BookingPublicOut } from "@/lib/api";
 import { StepNumbers } from "@/components/ui";
 
 export default function DonePage({ params }: { params: { code: string } }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [booking, setBooking] = useState<BookingPublicOut | null>(null);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     // Try to resolve as booking link to show the access code
-    api.resolveBookingLink(params.code).then(setBooking).catch(() => {});
-  }, [params.code]);
+    api.resolveBookingLink(params.code, locale).then(setBooking).catch(() => {
+      setError(true);
+    });
+  }, [params.code, locale]);
 
   return (
     <main className="min-h-screen bg-stone bg-wax-pattern">
@@ -26,7 +29,7 @@ export default function DonePage({ params }: { params: { code: string } }) {
         {/* Success */}
         <div className="bg-linen rounded-seal-lg shadow-elevated border border-stone/70 p-8 animate-stamp seal-stamp">
           <div className="seal-ring w-20 h-20 mx-auto mb-5">
-            <svg className="w-10 h-10 text-brass" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <svg aria-hidden="true" className="w-10 h-10 text-brass" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
@@ -34,11 +37,23 @@ export default function DonePage({ params }: { params: { code: string } }) {
           <p className="text-ink/50 text-sm mt-2 leading-relaxed font-light">{t("step_done_subtitle")}</p>
         </div>
 
+        {/* Error fetching access code */}
+        {error && (
+          <div className="mt-6 bg-clay-mist rounded-seal-lg border border-clay/20 p-6 animate-rise">
+            <p className="text-sm text-clay-dark font-medium">
+              {t("step_done_load_error")}
+            </p>
+            <p className="text-xs text-clay-dark/70 mt-1">
+              {t("step_done_email_sent")}
+            </p>
+          </div>
+        )}
+
         {/* Access code */}
-        {booking?.access_code && (
+        {!error && booking?.access_code && (
           <div className="mt-6 bg-linen rounded-seal-lg shadow-elevated border border-verde/30 p-6">
             <p className="text-xs text-ink/40 font-medium uppercase tracking-wider mb-2">
-              Votre code d&apos;accès
+              {t("access_code_label")}
             </p>
             <p className="text-3xl font-mono font-bold text-verde-dark tracking-[0.2em]">
               {booking.access_code}
@@ -48,41 +63,41 @@ export default function DonePage({ params }: { params: { code: string } }) {
 
         {/* Apartment info links */}
         <div className="mt-6 space-y-3 animate-stagger">
-          {booking?.address && (
-            <Link
-              href={`https://maps.google.com/?q=${encodeURIComponent(booking.address)}`}
+          {(booking?.google_maps_url || booking?.address) && (
+            <a
+              href={booking.google_maps_url || `https://maps.google.com/?q=${encodeURIComponent(booking.address!)}`}
               target="_blank"
               rel="noreferrer"
               className="flex items-center gap-4 px-5 py-4 rounded-seal border border-stone/70 bg-linen hover:shadow-elevated transition-all duration-200 group text-left shadow-card hover:-translate-y-0.5"
             >
               <div className="seal-ring group-hover:bg-brass/15 group-hover:border-brass/30 transition-all shrink-0">
-                <svg className="w-5 h-5 text-brass/70 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                <svg aria-hidden="true" className="w-5 h-5 text-brass/70 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
                   <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
                 </svg>
               </div>
               <span className="font-medium text-ink/70 group-hover:text-ink transition-colors">
-                Voir sur Google Maps
+                {t("view_on_google_maps")}
               </span>
-              <svg className="w-5 h-5 ml-auto text-stone-dark/40 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <svg aria-hidden="true" className="w-5 h-5 ml-auto text-stone-dark/40 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
               </svg>
-            </Link>
+            </a>
           )}
 
           {/* Liens d'info appartement */}
           {booking?.wifi_name && (
             <div className="flex items-center gap-4 px-5 py-4 rounded-seal border border-stone/70 bg-linen shadow-card">
               <div className="seal-ring shrink-0">
-                <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                <svg aria-hidden="true" className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.288 15.038a5.25 5.25 0 017.424 0M5.106 11.856c3.807-3.808 9.98-3.808 13.788 0M1.924 8.674c5.565-5.565 14.587-5.565 20.152 0M12.53 18.22l-.53.53-.53-.53a.75.75 0 011.06 0z" />
                 </svg>
               </div>
               <div className="flex-1 text-left">
-                <p className="text-xs text-ink/40">WiFi</p>
+                <p className="text-xs text-ink/40">{t("wifi")}</p>
                 <p className="font-mono text-sm text-ink font-medium">{booking.wifi_name}</p>
                 {booking.wifi_password && (
-                  <p className="font-mono text-xs text-ink/40">Mot de passe : {booking.wifi_password}</p>
+                  <p className="font-mono text-xs text-ink/40">{t("password_label", { password: booking.wifi_password })}</p>
                 )}
               </div>
             </div>
@@ -91,12 +106,12 @@ export default function DonePage({ params }: { params: { code: string } }) {
           {booking?.house_rules && (
             <div className="flex items-center gap-4 px-5 py-4 rounded-seal border border-stone/70 bg-linen shadow-card">
               <div className="seal-ring shrink-0">
-                <svg className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                <svg aria-hidden="true" className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
                 </svg>
               </div>
               <div className="flex-1 text-left">
-                <p className="text-xs text-ink/40">Règles de la maison</p>
+                <p className="text-xs text-ink/40">{t("house_rules")}</p>
                 <p className="text-sm text-ink">{booking.house_rules}</p>
               </div>
             </div>
@@ -108,14 +123,14 @@ export default function DonePage({ params }: { params: { code: string } }) {
             className="flex items-center gap-4 px-5 py-4 rounded-seal border border-stone/70 bg-linen hover:shadow-elevated transition-all duration-200 group text-left shadow-card hover:-translate-y-0.5"
           >
             <div className="seal-ring group-hover:bg-brass/15 group-hover:border-brass/30 transition-all shrink-0">
-              <svg className="w-5 h-5 text-brass/70 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <svg aria-hidden="true" className="w-5 h-5 text-brass/70 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
               </svg>
             </div>
             <span className="font-medium text-ink/70 group-hover:text-ink transition-colors">
-              Voir les infos de l&apos;appartement
+              {t("view_apartment_info")}
             </span>
-            <svg className="w-5 h-5 ml-auto text-stone-dark/40 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+            <svg aria-hidden="true" className="w-5 h-5 ml-auto text-stone-dark/40 group-hover:text-brass transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
             </svg>
           </Link>

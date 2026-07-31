@@ -4,6 +4,10 @@ Used as PRIMARY channel for booking links and checkout reminders.
 Environnement requis :
   RESEND_API_KEY=<re_xxxx>   # clé API Resend (https://resend.com)
   RESEND_FROM_EMAIL=noreply@votre-domaine.com  # expéditeur vérifié
+
+Tous les templates sont localisés (fr/en/es/de/ar). Chaque fonction d'envoi
+accepte un paramètre ``lang`` — None retombe sur le français (langue par
+défaut, cf. brief client).
 """
 
 import logging
@@ -18,12 +22,289 @@ class EmailError(Exception):
     """Erreur d'envoi d'email."""
 
 
+# ---------------------------------------------------------------------------
+#  i18n des emails — mêmes langues que le parcours client (fr/en/es/de/ar)
+# ---------------------------------------------------------------------------
+
+EMAIL_LANGS = ("en", "fr", "es", "de", "ar")
+DEFAULT_LANG = "fr"
+
+
+def _tr(lang: str | None, key: str, **params) -> str:
+    """Retourne la traduction de ``key`` pour ``lang`` (fallback fr)."""
+    l = lang if lang in EMAIL_LANGS else DEFAULT_LANG
+    template = EMAIL_I18N[key].get(l) or EMAIL_I18N[key][DEFAULT_LANG]
+    return template.format(**params) if params else template
+
+
+def _html_lang_attrs(lang: str | None) -> str:
+    l = lang if lang in EMAIL_LANGS else DEFAULT_LANG
+    rtl = ' dir="rtl"' if l == "ar" else ""
+    return f'lang="{l}"{rtl}'
+
+
+EMAIL_I18N: dict[str, dict[str, str]] = {
+    # ── Greetings ──
+    "greeting": {
+        "fr": "Bonjour {name} !",
+        "en": "Hello {name}!",
+        "es": "¡Hola {name}!",
+        "de": "Hallo {name}!",
+        "ar": "مرحبًا {name}!",
+    },
+    "greeting_generic": {
+        "fr": "Bonjour !",
+        "en": "Hello!",
+        "es": "¡Hola!",
+        "de": "Hallo!",
+        "ar": "مرحبًا!",
+    },
+    "guest_fallback": {
+        "fr": "Cher voyageur",
+        "en": "Dear traveller",
+        "es": "Estimado viajero",
+        "de": "Lieber Gast",
+        "ar": "عزيزي المسافر",
+    },
+
+    # ── Email lien de réservation ──
+    "subject_booking_link": {
+        "fr": "Votre lien d'accès",
+        "en": "Your access link",
+        "es": "Su enlace de acceso",
+        "de": "Ihr Zugangslink",
+        "ar": "رابط الوصول الخاص بك",
+    },
+    "booking_intro": {
+        "fr": "Voici votre lien pour accéder à votre hébergement.",
+        "en": "Here is your link to access your accommodation.",
+        "es": "Aquí tiene su enlace para acceder a su alojamiento.",
+        "de": "Hier ist Ihr Link zum Zugang zu Ihrer Unterkunft.",
+        "ar": "هذا هو الرابط الخاص بك للوصول إلى مكان إقامتك.",
+    },
+    "booking_cta": {
+        "fr": "Accéder à mon logement",
+        "en": "Access my accommodation",
+        "es": "Acceder a mi alojamiento",
+        "de": "Zugang zu meiner Unterkunft",
+        "ar": "الوصول إلى مكان إقامتي",
+    },
+    "booking_fallback": {
+        "fr": "Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :",
+        "en": "If the button doesn't work, copy this link into your browser:",
+        "es": "Si el botón no funciona, copie este enlace en su navegador:",
+        "de": "Wenn der Button nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:",
+        "ar": "إذا لم يعمل الزر، انسخ هذا الرابط في متصفحك:",
+    },
+    "access_code_label": {
+        "fr": "Votre code d'accès",
+        "en": "Your access code",
+        "es": "Su código de acceso",
+        "de": "Ihr Zugangscode",
+        "ar": "رمز الوصول الخاص بك",
+    },
+    "access_code_hint": {
+        "fr": "Ce code vous servira à déverrouiller la porte connectée de votre logement.",
+        "en": "This code unlocks your accommodation's smart door.",
+        "es": "Este código desbloqueará la puerta conectada de su alojamiento.",
+        "de": "Mit diesem Code entriegeln Sie die Smart-Tür Ihrer Unterkunft.",
+        "ar": "سيعمل هذا الرمز على فتح الباب الذكي لمكان إقامتك.",
+    },
+    "booking_ignore": {
+        "fr": "Si vous n'avez pas réservé, ignorez cet email.",
+        "en": "If you didn't make a booking, you can ignore this email.",
+        "es": "Si no ha realizado una reserva, ignore este correo.",
+        "de": "Wenn Sie keine Buchung vorgenommen haben, ignorieren Sie diese E-Mail.",
+        "ar": "إذا لم تقم بالحجز، يمكنك تجاهل هذا البريد.",
+    },
+
+    # ── Email rappel check-out ──
+    "subject_reminder": {
+        "fr": "Rappel : votre check-out est demain",
+        "en": "Reminder: your check-out is tomorrow",
+        "es": "Recordatorio: su check-out es mañana",
+        "de": "Erinnerung: Ihr Check-out ist morgen",
+        "ar": "تذكير: موعد خروجك غدًا",
+    },
+    "reminder_room": {
+        "fr": "Appartement {number}",
+        "en": "Apartment {number}",
+        "es": "Apartamento {number}",
+        "de": "Apartment {number}",
+        "ar": "شقة {number}",
+    },
+    "reminder_room_generic": {
+        "fr": "votre logement",
+        "en": "your accommodation",
+        "es": "su alojamiento",
+        "de": "Ihre Unterkunft",
+        "ar": "مكان إقامتك",
+    },
+    "reminder_intro": {
+        "fr": "Ceci est un rappel amical : votre check-out pour {room} est prévu demain.",
+        "en": "This is a friendly reminder: your check-out for {room} is scheduled for tomorrow.",
+        "es": "Este es un recordatorio amable: su check-out para {room} está previsto para mañana.",
+        "de": "Dies ist eine freundliche Erinnerung: Ihr Check-out für {room} ist für morgen geplant.",
+        "ar": "هذا تذكير ودي: موعد خروجك من {room} مقرر غدًا.",
+    },
+    "reminder_departure_label": {
+        "fr": "Heure limite de départ",
+        "en": "Departure time limit",
+        "es": "Hora límite de salida",
+        "de": "Späteste Abreisezeit",
+        "ar": "آخر موعد للمغادرة",
+    },
+    "reminder_departure_hint": {
+        "fr": "Veuillez libérer {room} avant {time}.",
+        "en": "Please vacate {room} before {time}.",
+        "es": "Por favor, desaloje {room} antes de las {time}.",
+        "de": "Bitte räumen Sie {room} vor {time}.",
+        "ar": "يرجى إخلاء {room} قبل {time}.",
+    },
+    "reminder_outro": {
+        "fr": "Merci de préparer vos affaires et de vérifier que vous n'avez rien oublié. "
+              "Si vous avez besoin de prolonger votre séjour, contactez votre hôte.",
+        "en": "Please prepare your belongings and make sure you haven't left anything behind. "
+              "If you need to extend your stay, contact your host.",
+        "es": "Por favor, prepare sus pertenencias y compruebe que no ha olvidado nada. "
+              "Si necesita prolongar su estancia, contacte con su anfitrión.",
+        "de": "Bitte packen Sie Ihre Sachen und vergewissern Sie sich, dass Sie nichts vergessen haben. "
+              "Wenn Sie Ihren Aufenthalt verlängern möchten, wenden Sie sich an Ihren Gastgeber.",
+        "ar": "يرجى تجهيز أغراضك والتأكد من أنك لم تنسَ شيئًا. "
+              "إذا كنت بحاجة إلى تمديد إقامتك، فتواصل مع مضيفك.",
+    },
+    "parking": {
+        "fr": "Parking",
+        "en": "Parking",
+        "es": "Aparcamiento",
+        "de": "Parkplatz",
+        "ar": "موقف السيارات",
+    },
+
+    # ── Email confirmation ──
+    "subject_confirmation": {
+        "fr": "Bienvenue dans votre appartement",
+        "en": "Welcome to your apartment",
+        "es": "Bienvenido a su apartamento",
+        "de": "Willkommen in Ihrer Wohnung",
+        "ar": "مرحبًا بك في شقتك",
+    },
+    "confirmation_intro": {
+        "fr": "Votre check-in est terminé. Bienvenue dans l'appartement {room}. "
+              "Vous trouverez ci-dessous toutes les informations nécessaires pour votre séjour.",
+        "en": "Your check-in is complete. Welcome to apartment {room}. "
+              "Below you'll find all the information you need for your stay.",
+        "es": "Su check-in ha finalizado. Bienvenido al apartamento {room}. "
+              "A continuación encontrará toda la información necesaria para su estancia.",
+        "de": "Ihr Check-in ist abgeschlossen. Willkommen in der Wohnung {room}. "
+              "Unten finden Sie alle Informationen, die Sie für Ihren Aufenthalt benötigen.",
+        "ar": "اكتمل تسجيل وصولك. مرحبًا بك في الشقة {room}. "
+              "ستجد أدناه جميع المعلومات اللازمة لإقامتك.",
+    },
+    "conf_maps": {
+        "fr": "Voir sur Google Maps →",
+        "en": "View on Google Maps →",
+        "es": "Ver en Google Maps →",
+        "de": "Auf Google Maps ansehen →",
+        "ar": "عرض على خرائط جوجل ←",
+    },
+    "conf_arrival": {
+        "fr": "Arrivée",
+        "en": "Check-in",
+        "es": "Llegada",
+        "de": "Ankunft",
+        "ar": "الوصول",
+    },
+    "conf_checkout": {
+        "fr": "Départ",
+        "en": "Check-out",
+        "es": "Salida",
+        "de": "Abreise",
+        "ar": "المغادرة",
+    },
+    "conf_wifi_label": {
+        "fr": "WiFi",
+        "en": "WiFi",
+        "es": "WiFi",
+        "de": "WLAN",
+        "ar": "واي فاي",
+    },
+    "conf_wifi_network": {
+        "fr": "Réseau : {name}",
+        "en": "Network: {name}",
+        "es": "Red: {name}",
+        "de": "Netzwerk: {name}",
+        "ar": "الشبكة: {name}",
+    },
+    "conf_wifi_password": {
+        "fr": "Mot de passe : {password}",
+        "en": "Password: {password}",
+        "es": "Contraseña: {password}",
+        "de": "Passwort: {password}",
+        "ar": "كلمة المرور: {password}",
+    },
+    "conf_arrival_instructions": {
+        "fr": "Instructions d'arrivée",
+        "en": "Arrival instructions",
+        "es": "Instrucciones de llegada",
+        "de": "Anreisehinweise",
+        "ar": "تعليمات الوصول",
+    },
+    "conf_house_rules": {
+        "fr": "Règlement intérieur",
+        "en": "House rules",
+        "es": "Reglamento interno",
+        "de": "Hausordnung",
+        "ar": "قواعد المنزل",
+    },
+    "conf_guide": {
+        "fr": "Guide de la résidence",
+        "en": "Residence guide",
+        "es": "Guía de la residencia",
+        "de": "Residenzführer",
+        "ar": "دليل الإقامة",
+    },
+    "conf_contacts": {
+        "fr": "Contacts utiles",
+        "en": "Useful contacts",
+        "es": "Contactos útiles",
+        "de": "Nützliche Kontakte",
+        "ar": "جهات اتصال مفيدة",
+    },
+    "conf_reception": {
+        "fr": "Réception : {phone}",
+        "en": "Reception: {phone}",
+        "es": "Recepción: {phone}",
+        "de": "Rezeption: {phone}",
+        "ar": "الاستقبال: {phone}",
+    },
+    "conf_emergency": {
+        "fr": "Urgence : {phone}",
+        "en": "Emergency: {phone}",
+        "es": "Urgencia: {phone}",
+        "de": "Notfall: {phone}",
+        "ar": "الطوارئ: {phone}",
+    },
+    "conf_footer_contact": {
+        "fr": "Pour toute question, contactez votre hôte.",
+        "en": "For any questions, contact your host.",
+        "es": "Para cualquier pregunta, contacte con su anfitrión.",
+        "de": "Bei Fragen wenden Sie sich an Ihren Gastgeber.",
+        "ar": "لأي استفسار، تواصل مع مضيفك.",
+    },
+}
+
+# Nom de marque — laissé en l'état (identité commerciale, pas une traduction).
+BRAND_LINE = "Résidences Salamanca &middot; Marrakech, Maroc"
+
+
 def send_booking_link_email(
     to_email: str,
     booking_url: str,
     guest_name: Optional[str] = None,
     residence_name: Optional[str] = None,
     access_code: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> dict:
     """Envoie le lien de réservation par email via Resend.
 
@@ -33,6 +314,7 @@ def send_booking_link_email(
         guest_name: Prénom du client (optionnel, pour personnaliser).
         residence_name: Nom de la résidence (optionnel).
         access_code: Code d'accès TTLock (optionnel, affiché dans l'email).
+        lang: Langue de l'email (fr/en/es/de/ar) — None → français.
 
     Returns:
         Dictionnaire avec "message_id" en cas de succès.
@@ -43,9 +325,9 @@ def send_booking_link_email(
     if not settings.RESEND_API_KEY:
         raise EmailError("RESEND_API_KEY n'est pas configuré")
 
-    greeting = f"Bonjour {guest_name}" if guest_name else "Bonjour"
+    greeting = _tr(lang, "greeting", name=guest_name) if guest_name else _tr(lang, "greeting_generic")
     residence_part = f" pour {residence_name}" if residence_name else ""
-    subject = f"Votre lien d'accès{residence_part}"
+    subject = _tr(lang, "subject_booking_link") + residence_part
 
     # Construction du HTML
     html = _build_html_email(
@@ -53,6 +335,7 @@ def send_booking_link_email(
         residence_name=residence_name,
         booking_url=booking_url,
         access_code=access_code,
+        lang=lang,
     )
 
     return _send_via_resend(to_email, subject, html)
@@ -65,6 +348,7 @@ def send_checkout_reminder_email(
     room_number: Optional[str] = None,
     parking_info: Optional[str] = None,
     residence_name: Optional[str] = None,
+    lang: Optional[str] = None,
 ) -> dict:
     """Envoie un rappel de check-out par email via Resend.
 
@@ -75,6 +359,7 @@ def send_checkout_reminder_email(
         room_number: Numéro d'appartement.
         parking_info: Infos parking.
         residence_name: Nom de la résidence.
+        lang: Langue de l'email (fr/en/es/de/ar) — None → français.
 
     Returns:
         Dictionnaire avec "message_id" en cas de succès.
@@ -82,9 +367,9 @@ def send_checkout_reminder_email(
     if not settings.RESEND_API_KEY:
         raise EmailError("RESEND_API_KEY n'est pas configuré")
 
-    greeting = f"Bonjour {guest_name}" if guest_name else "Bonjour"
+    greeting = _tr(lang, "greeting", name=guest_name) if guest_name else _tr(lang, "greeting_generic")
     residence_part = f" — {residence_name}" if residence_name else ""
-    subject = f"Rappel : votre check-out est demain{residence_part}"
+    subject = _tr(lang, "subject_reminder") + residence_part
 
     html = _build_reminder_html(
         greeting=greeting,
@@ -92,6 +377,7 @@ def send_checkout_reminder_email(
         checkout_time=checkout_time,
         room_number=room_number,
         parking_info=parking_info,
+        lang=lang,
     )
 
     return _send_via_resend(to_email, subject, html)
@@ -134,27 +420,28 @@ def _build_html_email(
     residence_name: Optional[str],
     booking_url: str,
     access_code: Optional[str],
+    lang: Optional[str] = None,
 ) -> str:
     """Construit le HTML de l'email de réservation."""
-    hotel_line = f"<p style='font-size:16px;line-height:1.5;color:#555;'>{greeting} !<br>Voici votre lien pour accéder à votre hébergement{residence_name or ''}.</p>"
+    greeting_line = f"<p style='font-size:16px;line-height:1.5;color:#555;'>{greeting}<br>{_tr(lang, 'booking_intro')}</p>"
 
     code_block = ""
     if access_code:
         code_block = f"""
         <div style="background:#f4f2ef;border-radius:12px;padding:20px;text-align:center;margin:24px 0;">
             <p style="margin:0 0 8px 0;font-size:13px;color:#888;text-transform:uppercase;letter-spacing:1px;">
-                Votre code d'accès
+                {_tr(lang, 'access_code_label')}
             </p>
             <p style="margin:0;font-family:'Courier New',monospace;font-size:28px;font-weight:700;color:#3b5e4a;letter-spacing:6px;">
                 {access_code}
             </p>
         </div>
         <p style="font-size:14px;line-height:1.5;color:#777;">
-            Ce code vous servira à déverrouiller la porte connectée de votre logement.
+            {_tr(lang, 'access_code_hint')}
         </p>"""
 
     return f"""<!DOCTYPE html>
-<html lang="fr">
+<html {_html_lang_attrs(lang)}>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -169,7 +456,7 @@ def _build_html_email(
                             <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#1a1a1a;">
                                 {residence_name or "Résidences Salamanca"}
                             </h1>
-                            {hotel_line}
+                            {greeting_line}
 
                             <!-- CTA button -->
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;">
@@ -178,14 +465,14 @@ def _build_html_email(
                                         <a href="{booking_url}"
                                            style="display:inline-block;background:#b8a478;color:#ffffff;text-decoration:none;
                                                   font-size:16px;font-weight:500;padding:14px 36px;border-radius:10px;">
-                                            Accéder à mon logement
+                                            {_tr(lang, 'booking_cta')}
                                         </a>
                                     </td>
                                 </tr>
                             </table>
 
                             <p style="font-size:14px;line-height:1.5;color:#999;text-align:center;">
-                                Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :
+                                {_tr(lang, 'booking_fallback')}
                                 <br>
                                 <a href="{booking_url}" style="color:#b8a478;word-break:break-all;font-size:13px;">{booking_url}</a>
                             </p>
@@ -195,9 +482,9 @@ def _build_html_email(
                             <hr style="border:none;border-top:1px solid #e8e6e1;margin:28px 0 20px;">
 
                             <p style="margin:0;font-size:12px;line-height:1.5;color:#bbb;text-align:center;">
-                                Résidences Salamanca &middot; Marrakech, Maroc
+                                {BRAND_LINE}
                                 <br>
-                                Si vous n'avez pas réservé, ignorez cet email.
+                                {_tr(lang, 'booking_ignore')}
                             </p>
                         </td>
                     </tr>
@@ -215,9 +502,10 @@ def _build_reminder_html(
     checkout_time: str,
     room_number: Optional[str],
     parking_info: Optional[str],
+    lang: Optional[str] = None,
 ) -> str:
     """Construit le HTML de l'email de rappel de check-out."""
-    room_line = f"Appartement {room_number}" if room_number else "votre logement"
+    room_line = _tr(lang, "reminder_room", number=room_number) if room_number else _tr(lang, "reminder_room_generic")
     parking_line = ""
     if parking_info:
         parking_line = f"""
@@ -227,7 +515,7 @@ def _build_reminder_html(
                     <tr>
                         <td width="32" valign="top" style="font-size:18px;color:#b8a478;">🅿</td>
                         <td style="font-size:14px;line-height:1.5;color:#555;">
-                            <strong style="color:#333;">Parking</strong><br>
+                            <strong style="color:#333;">{_tr(lang, 'parking')}</strong><br>
                             {parking_info}
                         </td>
                     </tr>
@@ -236,7 +524,7 @@ def _build_reminder_html(
         </tr>"""
 
     return f"""<!DOCTYPE html>
-<html lang="fr">
+<html {_html_lang_attrs(lang)}>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -253,10 +541,10 @@ def _build_reminder_html(
                             </h1>
 
                             <p style="font-size:16px;line-height:1.5;color:#555;">
-                                {greeting},
+                                {greeting}
                             </p>
                             <p style="font-size:15px;line-height:1.5;color:#555;">
-                                Ceci est un rappel amical : votre check-out pour <strong>{room_line}</strong> est prévu <strong>demain</strong>.
+                                {_tr(lang, 'reminder_intro', room=room_line)}
                             </p>
 
                             <!-- Info card -->
@@ -267,8 +555,8 @@ def _build_reminder_html(
                                             <tr>
                                                 <td width="32" valign="top" style="font-size:18px;color:#b8a478;">⏰</td>
                                                 <td style="font-size:14px;line-height:1.5;color:#555;">
-                                                    <strong style="color:#333;">Heure limite de départ</strong><br>
-                                                    Veuillez libérer {room_line} avant <strong>{checkout_time}</strong>.
+                                                    <strong style="color:#333;">{_tr(lang, 'reminder_departure_label')}</strong><br>
+                                                    {_tr(lang, 'reminder_departure_hint', room=room_line, time=checkout_time)}
                                                 </td>
                                             </tr>
                                         </table>
@@ -278,14 +566,13 @@ def _build_reminder_html(
                             </table>
 
                             <p style="font-size:14px;line-height:1.5;color:#777;">
-                                Merci de préparer vos affaires et de vérifier que vous n'avez rien oublié.
-                                Si vous avez besoin de prolonger votre séjour, contactez votre hôte.
+                                {_tr(lang, 'reminder_outro')}
                             </p>
 
                             <hr style="border:none;border-top:1px solid #e8e6e1;margin:28px 0 20px;">
 
                             <p style="margin:0;font-size:12px;line-height:1.5;color:#bbb;text-align:center;">
-                                Résidences Salamanca &middot; Marrakech, Maroc
+                                {BRAND_LINE}
                             </p>
                         </td>
                     </tr>
@@ -295,6 +582,7 @@ def _build_reminder_html(
     </table>
 </body>
 </html>"""
+
 
 def send_confirmation_email(
     to_email: str,
@@ -314,6 +602,7 @@ def send_confirmation_email(
     reception_phone: str | None = None,
     emergency_contact: str | None = None,
     residence_name: str | None = None,
+    lang: str | None = None,
 ) -> dict:
     """Envoie un email de confirmation récapitulatif après complétion du
     check-in. Contient toutes les informations pratiques de l'appartement.
@@ -324,9 +613,9 @@ def send_confirmation_email(
     if not settings.RESEND_API_KEY:
         raise EmailError("RESEND_API_KEY n'est pas configuré")
 
-    greeting = f"Bonjour {guest_name}" if guest_name else "Bonjour"
+    greeting = _tr(lang, "greeting", name=guest_name) if guest_name else _tr(lang, "greeting_generic")
     residence_part = f" — {residence_name}" if residence_name else ""
-    subject = f"Bienvenue dans votre appartement{residence_part}"
+    subject = _tr(lang, "subject_confirmation") + residence_part
 
     html = _build_confirmation_html(
         greeting=greeting,
@@ -345,6 +634,7 @@ def send_confirmation_email(
         residence_guide=residence_guide,
         reception_phone=reception_phone,
         emergency_contact=emergency_contact,
+        lang=lang,
     )
 
     return _send_via_resend(to_email, subject, html)
@@ -367,6 +657,7 @@ def _build_confirmation_html(
     residence_guide: str | None,
     reception_phone: str | None,
     emergency_contact: str | None,
+    lang: str | None = None,
 ) -> str:
     """Construit le HTML de l'email de confirmation récapitulatif."""
     sections = ""
@@ -378,7 +669,7 @@ def _build_confirmation_html(
             <td style="padding:0 0 16px;">
                 <div style="background:#f4f2ef;border-radius:12px;padding:20px;text-align:center;">
                     <p style="margin:0 0 8px;font-size:13px;color:#888;text-transform:uppercase;letter-spacing:1px;">
-                        Votre code d'accès
+                        {_tr(lang, 'access_code_label')}
                     </p>
                     <p style="margin:0;font-family:'Courier New',monospace;font-size:28px;font-weight:700;color:#3b5e4a;letter-spacing:6px;">
                         {access_code}
@@ -401,12 +692,15 @@ def _build_confirmation_html(
                                         {'📍' if address else ''} {address or ''}
                                     </td>
                                 </tr>"""
-        if google_maps_url:
+        maps_href = google_maps_url or (
+            f"https://maps.google.com/?q={address.replace(' ', '+')}" if address else None
+        )
+        if maps_href:
             sections += f"""
                                 <tr>
                                     <td style="padding:0 0 4px;">
-                                        <a href="{google_maps_url}" style="color:#b8a478;font-size:13px;text-decoration:underline;">
-                                            Voir sur Google Maps →
+                                        <a href="{maps_href}" style="color:#b8a478;font-size:13px;text-decoration:underline;">
+                                            {_tr(lang, 'conf_maps')}
                                         </a>
                                     </td>
                                 </tr>"""
@@ -431,13 +725,13 @@ def _build_confirmation_html(
         if checkin_time:
             time_cells += f"""
                         <td width="50%" style="padding:8px 8px 8px 0;font-size:13px;color:#555;">
-                            <strong style="color:#333;">Arrivée</strong><br>
+                            <strong style="color:#333;">{_tr(lang, 'conf_arrival')}</strong><br>
                             {checkin_time}
                         </td>"""
         if checkout_time:
             time_cells += f"""
                         <td width="50%" style="padding:8px 0 8px 8px;font-size:13px;color:#555;">
-                            <strong style="color:#333;">Départ</strong><br>
+                            <strong style="color:#333;">{_tr(lang, 'conf_checkout')}</strong><br>
                             {checkout_time}
                         </td>"""
         sections += f"""
@@ -467,9 +761,9 @@ def _build_confirmation_html(
                                 <tr>
                                     <td width="32" valign="top" style="font-size:16px;">📶</td>
                                     <td style="font-size:13px;color:#555;">
-                                        <strong style="color:#333;">WiFi</strong><br>
-                                        Réseau : {wifi_name}<br>
-                                        {f'Mot de passe : {wifi_password}' if wifi_password else ''}
+                                        <strong style="color:#333;">{_tr(lang, 'conf_wifi_label')}</strong><br>
+                                        {_tr(lang, 'conf_wifi_network', name=wifi_name)}<br>
+                                        {_tr(lang, 'conf_wifi_password', password=wifi_password) if wifi_password else ''}
                                     </td>
                                 </tr>
                             </table>
@@ -487,7 +781,7 @@ def _build_confirmation_html(
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;">
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
-                            <strong style="color:#333;">🏠 Instructions d'arrivée</strong><br>
+                            <strong style="color:#333;">🏠 {_tr(lang, 'conf_arrival_instructions')}</strong><br>
                             {arrival_instructions}
                         </td>
                     </tr>
@@ -503,7 +797,7 @@ def _build_confirmation_html(
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;">
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
-                            <strong style="color:#333;">📋 Règlement intérieur</strong><br>
+                            <strong style="color:#333;">📋 {_tr(lang, 'conf_house_rules')}</strong><br>
                             {house_rules}
                         </td>
                     </tr>
@@ -519,7 +813,7 @@ def _build_confirmation_html(
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;">
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
-                            <strong style="color:#333;">📖 Guide de la résidence</strong><br>
+                            <strong style="color:#333;">📖 {_tr(lang, 'conf_guide')}</strong><br>
                             {residence_guide}
                         </td>
                     </tr>
@@ -530,9 +824,9 @@ def _build_confirmation_html(
     # Contacts
     contacts = ""
     if reception_phone:
-        contacts += f'<p style="font-size:13px;color:#555;margin:4px 0;">📞 Réception : {reception_phone}</p>'
+        contacts += f'<p style="font-size:13px;color:#555;margin:4px 0;">📞 {_tr(lang, "conf_reception", phone=reception_phone)}</p>'
     if emergency_contact:
-        contacts += f'<p style="font-size:13px;color:#555;margin:4px 0;">🆘 Urgence : {emergency_contact}</p>'
+        contacts += f'<p style="font-size:13px;color:#555;margin:4px 0;">🆘 {_tr(lang, "conf_emergency", phone=emergency_contact)}</p>'
     if contacts:
         sections += f"""
         <tr>
@@ -540,7 +834,7 @@ def _build_confirmation_html(
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;">
                     <tr>
                         <td style="padding:16px 20px;">
-                            <strong style="color:#333;font-size:13px;">Contacts utiles</strong>
+                            <strong style="color:#333;font-size:13px;">{_tr(lang, 'conf_contacts')}</strong>
                             {contacts}
                         </td>
                     </tr>
@@ -549,7 +843,7 @@ def _build_confirmation_html(
         </tr>"""
 
     return f"""<!DOCTYPE html>
-<html lang="fr">
+<html {_html_lang_attrs(lang)}>
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -566,11 +860,10 @@ def _build_confirmation_html(
                             </h1>
 
                             <p style="font-size:16px;line-height:1.5;color:#555;">
-                                {greeting} !
+                                {greeting}
                             </p>
                             <p style="font-size:15px;line-height:1.5;color:#555;">
-                                Votre check-in est terminé. Bienvenue dans l'appartement <strong>{room_number}</strong>.
-                                Vous trouverez ci-dessous toutes les informations nécessaires pour votre séjour.
+                                {_tr(lang, 'confirmation_intro', room=room_number)}
                             </p>
 
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;">
@@ -580,9 +873,9 @@ def _build_confirmation_html(
                             <hr style="border:none;border-top:1px solid #e8e6e1;margin:28px 0 20px;">
 
                             <p style="margin:0;font-size:12px;line-height:1.5;color:#bbb;text-align:center;">
-                                Résidences Salamanca &middot; Marrakech, Maroc
+                                {BRAND_LINE}
                                 <br>
-                                Pour toute question, contactez votre hôte.
+                                {_tr(lang, 'conf_footer_contact')}
                             </p>
                         </td>
                     </tr>

@@ -42,14 +42,6 @@ async function request<T>(path: string, options: RequestInit = {}, authed = fals
 
 // ========== Types pour le contexte résidence meublée ==========
 
-export interface ResidencePublic {
-  name: string;
-  logo_url: string | null;
-  welcome_message: string | null;
-  reception_phone: string | null;
-  emergency_contact: string | null;
-}
-
 export interface ResidenceSettings {
   id: string;
   name: string;
@@ -75,6 +67,7 @@ export interface Apartment {
   room_number: string;
   floor: string | null;
   is_active: boolean;
+  is_occupied: boolean;
 
   // Infos fixes par appartement
   address: string | null;
@@ -87,6 +80,7 @@ export interface Apartment {
   residence_guide: string | null;
   checkin_time: string | null;
   checkout_time: string | null;
+  useful_contacts: string | null;
   building_name: string | null;
   requires_identity_scan: boolean;
   requires_signature: boolean;
@@ -106,6 +100,7 @@ export interface ApartmentCreate {
   residence_guide?: string;
   checkin_time?: string;
   checkout_time?: string;
+  useful_contacts?: string;
   building_name?: string;
   requires_identity_scan?: boolean;
   requires_signature?: boolean;
@@ -141,7 +136,7 @@ export interface Booking {
   guest_email: string | null;
   sent_at: string | null;
   delivery_status: string | null;
-  booking_url?: string;
+  booking_url: string | null;
   arrival_time: string | null;
   created_at: string;
 }
@@ -149,6 +144,7 @@ export interface Booking {
 export interface BookingListItem {
   id: string;
   room_number: string;
+  building_name: string | null;
   guest_first_name: string | null;
   guest_last_name: string | null;
   guest_phone: string;
@@ -158,8 +154,48 @@ export interface BookingListItem {
   access_code: string;
   sent_at: string | null;
   delivery_status: string | null;
-  booking_url?: string;
+  booking_url: string | null;
   created_at: string;
+}
+
+export interface BookingDetail {
+  id: string;
+  room_id: string;
+  guest_id: string;
+  created_by_staff_id: string | null;
+  status: BookingStatus;
+  number_of_guests: number;
+  access_code: string;
+  guest_phone: string;
+  guest_email: string | null;
+  sent_at: string | null;
+  delivery_status: string | null;
+  booking_url: string | null;
+  arrival_time: string | null;
+  created_at: string;
+  updated_at: string | null;
+
+  // Guest info
+  guest_first_name: string | null;
+  guest_last_name: string | null;
+
+  // Apartment info
+  room_number: string;
+  building_name: string | null;
+  floor: string | null;
+  address: string | null;
+  wifi_name: string | null;
+  wifi_password: string | null;
+  checkin_time: string | null;
+  checkout_time: string | null;
+  parking_info: string | null;
+
+  // Status
+  identity_verified: boolean;
+  signed: boolean;
+  identity_doc_type: string | null;
+  identity_doc_number: string | null;
+  identity_confirmed_at: string | null;
 }
 
 export interface BookingCreatePayload {
@@ -176,7 +212,7 @@ export interface CheckIn {
   id: string;
   room_id: string;
   guest_id: string;
-  status: "pending" | "identity_verified" | "signed" | "completed";
+  status: "pending" | "link_sent" | "link_failed" | "link_opened" | "identity_verified" | "signed" | "completed" | "expired" | "cancelled";
   number_of_guests: number;
   arrival_time: string | null;
 }
@@ -243,17 +279,6 @@ export interface ResetPasswordResult {
   email_sent: boolean;
 }
 
-export interface ReceptionCheckIn {
-  id: string;
-  room_number: string;
-  status: "pending" | "identity_verified" | "signed" | "completed" | "expired";
-  guest: Guest;
-  identity_verified: boolean;
-  identity_mismatch: boolean;
-  signed: boolean;
-  arrival_time: string | null;
-}
-
 export interface OcrResult {
   first_name: string | null;
   last_name: string | null;
@@ -314,17 +339,17 @@ export interface VerifyFieldResult {
 
 export const api = {
   // ---- Public guest flow (no auth) ----
-  resolveRoomCode: (code: string) => request<ResidencePublic>(`/r/${code}`),
+  // lang est la locale i18n choisie par le client (fr/en/es/de/ar) — le
+  // backend la mémorise pour envoyer les emails de confirmation/rappel
+  // dans sa langue.
+  resolveBookingLink: (code: string, lang?: string) =>
+    request<BookingPublicOut>(`/r/${code}/booking${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`),
 
-  resolveBookingLink: (code: string) => request<BookingPublicOut>(`/r/${code}/booking`),
-
-  startCheckin: (code: string, payload: { email?: string; phone: string; number_of_guests: number }) =>
-    request<CheckIn>(`/checkins/public/${code}/start`, { method: "POST", body: JSON.stringify(payload) }),
-
-  uploadIdentity: async (checkinId: string, documentType: "passport" | "national_id", file: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string }) => {
+  uploadIdentity: async (checkinId: string, documentType: "passport" | "national_id", file: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string }, side?: string) => {
     const form = new FormData();
     form.append("document_type", documentType);
     form.append("file", file);
+    form.append("side", side ?? "front");
     if (quality?.laplacianVariance != null) {
       form.append("capture_laplacian_variance", String(quality.laplacianVariance));
       form.append("capture_sharpness", quality.sharpness ?? "ok");
@@ -335,7 +360,7 @@ export const api = {
       const body = await res.text();
       throw new ApiError(res.status, body);
     }
-    return res.json();
+    return res.json() as Promise<OcrResult>;
   },
 
   confirmIdentity: (
@@ -354,7 +379,23 @@ export const api = {
   createBooking: (payload: BookingCreatePayload) =>
     request<Booking>(`/reservations`, { method: "POST", body: JSON.stringify(payload) }, true),
 
-  listBookings: () => request<BookingListItem[]>(`/reservations`, {}, true),
+  listBookings: (params?: { page?: number; per_page?: number; status?: string; building?: string; q?: string }) => {
+    const search = new URLSearchParams();
+    if (params?.page) search.set("page", String(params.page));
+    if (params?.per_page) search.set("per_page", String(params.per_page));
+    if (params?.status) search.set("status", params.status);
+    if (params?.building) search.set("building", params.building);
+    if (params?.q) search.set("q", params.q);
+    const qs = search.toString();
+    return request<{ items: BookingListItem[]; total: number; page: number; per_page: number; total_pages: number }>(
+      `/reservations${qs ? `?${qs}` : ""}`,
+      {},
+      true,
+    );
+  },
+
+  getBooking: (bookingId: string) =>
+    request<BookingDetail>(`/reservations/${bookingId}`, {}, true),
 
   updateBooking: (bookingId: string, payload: Partial<BookingCreatePayload>) =>
     request<Booking>(`/reservations/${bookingId}`, { method: "PATCH", body: JSON.stringify(payload) }, true),
@@ -382,35 +423,7 @@ export const api = {
 
   searchRooms: (q: string) => request<RoomOccupant[]>(`/rooms/search?q=${encodeURIComponent(q)}`, {}, true),
 
-  // ========== Compte (anciennement Hotel settings) ==========
-
-  getMyAccount: () => request<ResidenceSettings>(`/residences/me`, {}, true),
-
-  updateMyAccount: (payload: ResidenceSettingsUpdate) =>
-    request<ResidenceSettings>(`/residences/me`, { method: "PATCH", body: JSON.stringify(payload) }, true),
-
-  uploadAccountLogo: async (file: File) => {
-    const headers = await authHeader();
-    const form = new FormData();
-    form.append("file", file);
-    const res = await fetch(`${API_URL}/residences/me/logo`, { method: "POST", body: form, headers: { ...headers } });
-    if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
-    return res.json() as Promise<ResidenceSettings>;
-  },
-
-  // ---- Authenticated dashboard (legacy, kept for backward compat) ----
-  me: () => request<CurrentUser>(`/auth/me`, {}, true),
-
-  listCheckins: () => request<ReceptionCheckIn[]>(`/checkins`, {}, true),
-
-  listRooms: () => request<any[]>(`/rooms`, {}, true),
-
-  createRoom: (payload: { room_number: string; floor?: string }) =>
-    request<any>(`/rooms`, { method: "POST", body: JSON.stringify(payload) }, true),
-
-  regenerateQr: (roomId: string) => request<any>(`/rooms/${roomId}/regenerate-qr`, { method: "POST" }, true),
-
-  listGuests: (search?: string) => request<Guest[]>(`/guests${search ? `?search=${encodeURIComponent(search)}` : ""}`, {}, true),
+  // ========== Compte (paramètres résidence) ==========
 
   getMyResidence: () => request<ResidenceSettings>(`/residences/me`, {}, true),
 
@@ -426,20 +439,10 @@ export const api = {
     return res.json() as Promise<ResidenceSettings>;
   },
 
-  inviteStaff: (payload: { email: string; full_name: string; role?: string }) =>
-    request(`/auth/staff/invite`, { method: "POST", body: JSON.stringify(payload) }, true),
+  // ---- Auth / current user (used by dashboard layout for role gating) ----
+  me: () => request<CurrentUser>(`/auth/me`, {}, true),
 
-  listStaff: () => request<unknown[]>(`/auth/staff`, {}, true),
-
-  getCheckinsWsUrl: async (residenceId: string): Promise<string> => {
-    const supabase = createClient();
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token ?? "";
-    const wsBase = API_URL.replace(/^http/, "ws");
-    return `${wsBase}/checkins/ws/${residenceId}?token=${encodeURIComponent(token)}`;
-  },
-
-  // ---- Super admin — hotel management (requires super_admin role) ----
+  // ---- Super admin — residence management (requires super_admin role) ----
   listResidences: () => request<ResidenceListResponse>(`/super/residences`, {}, true),
 
   createResidenceWithAdmin: (payload: { residence_name: string; admin_email: string; admin_full_name: string }) =>

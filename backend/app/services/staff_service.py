@@ -10,9 +10,9 @@ from app.schemas.auth import StaffInviteRequest
 def invite_staff_member(db: Session, residence_id: uuid.UUID, payload: StaffInviteRequest) -> StaffProfile:
     """Sends a Supabase Auth invite email (sets a password on first login)
     and pre-creates the staff_profiles row so the account has the right
-    hotel/role attached the moment they accept. Requires the service role
+    residence/role attached the moment they accept. Requires the service role
     key — this must only ever be called from an authenticated
-    hotel_admin-scoped endpoint, never exposed publicly."""
+    admin-scoped endpoint, never exposed publicly."""
     admin = get_supabase_admin()
 
     result = admin.auth.admin.invite_user_by_email(

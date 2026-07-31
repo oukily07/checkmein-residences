@@ -13,9 +13,9 @@ class CurrentUser(BaseModel):
 
 
 class StaffInviteRequest(BaseModel):
-    """Hotel admin invites a reception staff member by email. Backend calls
+    """Residence admin invites a staff member by email. Backend calls
     Supabase Auth Admin API to send the invite, then creates the
-    staff_profiles row so the account has a role/hotel as soon as they
+    staff_profiles row so the account has a role/residence as soon as they
     accept."""
     email: str
     full_name: str
