@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -74,9 +76,15 @@ async def startup_services():
     for the weights to download and load.  Safe to call even if python-doctr
     isn't installed — logs a warning and moves on.
 
+    The model warm-up runs in a BACKGROUND task, not synchronously: on a
+    fresh Railway box the weight download can take minutes, and doing it
+    before the server accepts connections makes the /health healthcheck
+    time out (300 s) while the deploy is still warming up.  The OCR upload
+    endpoint lazy-loads on first use if the warm-up hasn't finished yet.
+
     Also starts the Redis pub/sub listener for real-time reception
     notifications (no-op when REDIS_URL is not configured)."""
-    warm_model()
+    asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
 
 

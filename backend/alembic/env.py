@@ -28,7 +28,15 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool)
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+        # Fail fast on an unreachable host instead of hanging on the TCP
+        # connect — a silent connect hang made the Railway healthcheck time
+        # out with no log beyond the Alembic context lines.
+        connect_args={"connect_timeout": 15},
+    )
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
