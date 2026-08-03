@@ -23,9 +23,10 @@ RUN pip install -r requirements.txt
 # 3. Code applicatif — le .dockerignore exclut .env (secrets), tests, .git.
 COPY . .
 
-# 4. Port d'écoute. Railway injecte $PORT (voir railway.json : uvicorn l'utilise).
+# 4. Port d'écoute. Railway injecte $PORT — start.sh fait l'interpolation
+#    (${PORT:-8000}), puisque ni l'exec form du CMD ni une startCommand sans
+#    opérateur shell ne l'interpolent.
 EXPOSE 8000
 
-# Fallback si railway.json n'est pas pris en compte (l'exec form ne peut pas
-# interpoler $PORT — railway.json fait l'interpolation).
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Lancer via start.sh pour que $PORT soit bien interpolé.
+CMD ["sh", "/app/start.sh"]
