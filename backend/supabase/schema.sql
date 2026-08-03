@@ -1,8 +1,8 @@
 -- Run this once against your Supabase project (SQL Editor) AFTER Alembic
--- has created the app tables (hotels, rooms, staff_profiles, etc).
+-- has created the app tables (residences, rooms, users, etc).
 --
 -- Covers what Alembic/SQLAlchemy can't: storage buckets, RLS policies, and
--- the auth.users -> staff_profiles sync trigger.
+-- the auth.users -> users sync trigger.
 --
 -- NOTE ON THE SUPABASE SQL EDITOR: multi-statement blocks (CREATE FUNCTION
 -- + DO $$ together) have silently failed in this account's past projects
@@ -17,26 +17,27 @@ insert into storage.buckets (id, name, public)
 values
   ('identity-documents', 'identity-documents', false),
   ('signatures', 'signatures', false),
-  ('hotel-logos', 'hotel-logos', true)
+  ('residence-logos', 'residence-logos', true)
 on conflict (id) do nothing;
 
 -- ============================================================
 -- 2. Storage RLS — service role bypasses RLS entirely (which is what the
 --    backend uses for all uploads/signed URLs), so these policies only
 --    matter if you ever let a client upload directly with the anon/user key.
---    Left restrictive by default: no public read/write except hotel-logos.
+--    Left restrictive by default: no public read/write except residence-logos.
 -- ============================================================
-create policy "Public read for hotel logos"
+create policy "Public read for residence logos"
   on storage.objects for select
-  using (bucket_id = 'hotel-logos');
+  using (bucket_id = 'residence-logos');
 
 -- ============================================================
--- 3. auth.users -> staff_profiles sync
---    Runs on every new Supabase Auth signup/invite. Creates a placeholder
---    profile row with no hotel_id/role — a hotel_admin (via
---    POST /auth/staff/invite) or a manual update sets those. Without this
---    trigger, a user could authenticate successfully but get a 403 from
---    get_current_user() because no staff_profiles row exists yet.
+-- 3. auth.users -> users sync
+--    Safety net for a direct Supabase Auth signup: pre-creates the app-side
+--    profile row (the `users` table) so get_current_user() doesn't 403. The
+--    invite flows (POST /residences admin invite, POST /super/residences)
+--    already create this row themselves via the service role, so this trigger
+--    normally never fires. `hashed_password` is a placeholder — the real one
+--    lives in auth.users and is never verified app-side.
 -- ============================================================
 create or replace function public.handle_new_staff_user()
 returns trigger
@@ -44,11 +45,13 @@ language plpgsql
 security definer set search_path = public
 as $$
 begin
-  insert into public.staff_profiles (id, full_name, role, is_active, created_at, updated_at)
+  insert into public.users (id, email, hashed_password, full_name, role, is_active, created_at, updated_at)
   values (
     new.id,
+    new.email,
+    'supabase-auth',
     coalesce(new.raw_user_meta_data->>'full_name', new.email),
-    'reception_staff',
+    'staff',
     true,
     now(),
     now()

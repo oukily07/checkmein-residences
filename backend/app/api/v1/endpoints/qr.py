@@ -7,7 +7,7 @@ lien et le dévoilement conditionnel des données sensibles.
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
@@ -60,8 +60,9 @@ class BookingPublicOut(BaseModel):
     emergency_contact: str | None
 
 
-@router.get("/{code}/booking", response_model=BookingPublicOut, dependencies=[Depends(limiter.limit(settings.RATE_LIMIT_CHECKIN_IDENTITY))])
-def resolve_booking_link(code: str, lang: str | None = None, db: Session = Depends(get_db)):
+@router.get("/{code}/booking", response_model=BookingPublicOut)
+@limiter.limit(settings.RATE_LIMIT_CHECKIN_IDENTITY)
+def resolve_booking_link(request: Request, code: str, lang: str | None = None, db: Session = Depends(get_db)):
     """Public endpoint — résout un lien de réservation (link_token) et
     retourne les infos de la réservation + de l'appartement + de la résidence.
 

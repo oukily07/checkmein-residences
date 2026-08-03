@@ -20,6 +20,7 @@
   "step_identity_retake": "Retake photo",
   "step_identity_upload_error": "Failed to scan document — please try again",
   "step_identity_confirm_error": "Failed to confirm identity — please try again",
+  "step_identity_name_mismatch": "The name on your ID doesn't match the name on the reservation. Use the ID of the person booked, or contact the residence.",
   "step_identity_photo_tips_title": "📸 Quick tips",
   "step_identity_tip_flat": "Place the document on a dark, flat surface (reduces glare)",
   "step_identity_tip_light": "Ensure good lighting, avoid direct flash",

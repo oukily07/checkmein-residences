@@ -47,6 +47,31 @@ from app.services.email_service import (
 )
 
 
+def make_request(lang: str | None = None) -> "Request":
+    """Minimal starlette Request for calling the rate-limited endpoint
+    directly (the ``@limiter.limit`` decorator validates that ``request`` is a
+    genuine ``starlette.requests.Request`` with a resolvable client IP)."""
+    from starlette.requests import Request
+
+    qs = f"lang={lang}".encode() if lang else b""
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "headers": [],
+        "client": ("127.0.0.1", 0),
+        "query_string": qs,
+        "path": "/r/x/booking",
+        "root_path": "",
+        "scheme": "http",
+        "server": ("test", 80),
+    }
+
+    async def receive():  # type: ignore[no-untyped-def]
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    return Request(scope, receive)
+
+
 @pytest.fixture(scope="module")
 def engine():
     """SQLite in-memory avec seulement les tables nécessaires (JSONB ignoré)."""
@@ -310,14 +335,14 @@ def test_send_booking_link_email_rtl_arabic(mock_send):
 class TestResolveBookingLinkLanguage:
     def test_captures_lang_and_marks_opened(self, db_session, residence, room, guest):
         c = make_checkin(db_session, residence, room, guest)
-        resolve_booking_link(code=c.link_token, lang="es", db=db_session)
+        resolve_booking_link(request=make_request("es"), code=c.link_token, lang="es", db=db_session)
         db_session.refresh(c)
         assert c.language == "es"
         assert c.status == CheckInStatus.LINK_OPENED
 
     def test_ignores_unknown_lang(self, db_session, residence, room, guest):
         c = make_checkin(db_session, residence, room, guest)
-        resolve_booking_link(code=c.link_token, lang="xx", db=db_session)
+        resolve_booking_link(request=make_request("xx"), code=c.link_token, lang="xx", db=db_session)
         db_session.refresh(c)
         assert c.language is None
 
@@ -325,7 +350,7 @@ class TestResolveBookingLinkLanguage:
         c = make_checkin(db_session, residence, room, guest)
         c.language = "es"
         db_session.flush()
-        resolve_booking_link(code=c.link_token, lang="de", db=db_session)
+        resolve_booking_link(request=make_request("de"), code=c.link_token, lang="de", db=db_session)
         db_session.refresh(c)
         assert c.language == "de"
 
@@ -333,20 +358,20 @@ class TestResolveBookingLinkLanguage:
         c = make_checkin(db_session, residence, room, guest)
         c.language = "fr"
         db_session.flush()
-        resolve_booking_link(code=c.link_token, db=db_session)
+        resolve_booking_link(request=make_request(), code=c.link_token, db=db_session)
         db_session.refresh(c)
         assert c.language == "fr"
 
     def test_access_code_hidden_until_verified(self, db_session, residence, room, guest):
         c = make_checkin(db_session, residence, room, guest)
-        result = resolve_booking_link(code=c.link_token, db=db_session)
+        result = resolve_booking_link(request=make_request(), code=c.link_token, db=db_session)
         assert result.access_code is None
         assert result.address is None
 
         # Après vérification d'identité, le code est révélé
         c.status = CheckInStatus.IDENTITY_VERIFIED
         db_session.flush()
-        result = resolve_booking_link(code=c.link_token, db=db_session)
+        result = resolve_booking_link(request=make_request(), code=c.link_token, db=db_session)
         assert result.access_code == c.access_code
         assert result.address == room.address
 

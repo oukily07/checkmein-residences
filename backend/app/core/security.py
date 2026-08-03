@@ -22,7 +22,9 @@ from app.core.config import settings
 def _fetch_jwks() -> list[dict[str, Any]]:
     """Fetch the JWKS from Supabase's well-known endpoint."""
     url = f"{settings.SUPABASE_URL}/auth/v1/.well-known/jwks.json"
-    with urlopen(url) as resp:
+    # Timeout court : un JWKS lent ne doit pas bloquer indéfiniment le premier
+    # appel d'authentification (et bloquer un worker derrière).
+    with urlopen(url, timeout=5) as resp:
         body = json.loads(resp.read().decode())
     return body.get("keys", [])
 
@@ -33,22 +35,31 @@ def _fetch_jwks() -> list[dict[str, Any]]:
 try:
     _JWKS: list[dict[str, Any]] = _fetch_jwks()
 except OSError:
-    # Network unavailable (local dev without network, CI, etc.) — fall back to
-    # HS256 verification using the static secret.
+    # Network unavailable (local dev without network, CI, etc.) — on garde une
+    # liste vide, et on REFUSE alors tous les tokens (fail-closed) : mieux vaut
+    # une 401 qu'une authentification forgée via un fallback HS256 dont le
+    # secret statique peut fuiter. En local, les tests override get_current_user.
     _JWKS = []
-    print("[security] JWKS fetch failed — falling back to HS256 verification")
+    print("[security] JWKS fetch failed — refusing to authenticate tokens (fail-closed)")
 
 
 def _get_jwk_for_token(token: str) -> dict[str, Any] | None:
     """Extract the ``kid`` from the JWT header and return the matching JWK."""
-    # Parse the unprotected header (URL-safe base64)
-    header_b64 = token.split(".")[0]
-    padding = 4 - len(header_b64) % 4
-    if padding and padding != 4:
-        header_b64 += "=" * padding
-    from base64 import urlsafe_b64decode  # noqa: PLC0415
+    # Parse the unprotected header (URL-safe base64). Un header malformé
+    # (base64 invalide, JSON tronqué) doit retomber sur ``None`` → JWTError,
+    # PAS lever json.JSONDecodeError/binascii.Error qui ferait un 500.
+    try:
+        header_b64 = token.split(".")[0]
+        padding = 4 - len(header_b64) % 4
+        if padding and padding != 4:
+            header_b64 += "=" * padding
+        from base64 import urlsafe_b64decode  # noqa: PLC0415
 
-    header = json.loads(urlsafe_b64decode(header_b64))
+        # binascii.Error et json.JSONDecodeError sont tous deux des
+        # sous-classes de ValueError — un seul ``except`` suffit.
+        header = json.loads(urlsafe_b64decode(header_b64))
+    except ValueError:
+        return None
     kid = header.get("kid")
     if not kid:
         return None
@@ -61,21 +72,19 @@ def _get_jwk_for_token(token: str) -> dict[str, Any] | None:
 def decode_supabase_token(token: str) -> dict[str, Any]:
     """Raises jose.JWTError if the token is invalid, expired, or the
     audience doesn't match. Supabase issues tokens with aud="authenticated"
-    for logged-in users."""
+    for logged-in users.
+
+    Fail-closed : aucun fallback HS256. Le fallback historique vérifiait le
+    token avec ``SUPABASE_JWT_SECRET`` quand le JWKS n'était pas joignable —
+    mais quiconque disposait de ce secret statique pouvait alors forger un
+    token admin. Les clés ES256 de Supabase ne sont jamais partagées ; si le
+    JWKS est indisponible, l'authentification échoue (401) plutôt que de
+    s'ouvrir. """
     jwk_data = _get_jwk_for_token(token)
     if jwk_data is None:
-        if not _JWKS:
-            # JWKS never loaded — try HS256 verification as a fallback
-            return jwt.decode(
-                token,
-                settings.SUPABASE_JWT_SECRET,
-                algorithms=["HS256"],
-                audience="authenticated",
-            )
         msg = "No matching JWK for this token"
         raise JWTError(msg)
 
-    # Fall back to HS256 if no JWK found (older projects)
     key = jwk.construct(jwk_data)
     return jwt.decode(
         token,

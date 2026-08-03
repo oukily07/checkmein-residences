@@ -12,7 +12,7 @@
 
 **checkmein-residences** (nom temporaire) est une plateforme d'**accès autonome
 pour résidences meublées**. Le cas d'usage concret : **Résidences Salamanca**
-(Marrakech), un gestionnaire qui possède 24 appartements (9 dans Salamanca 1,
+(Nador), un gestionnaire qui possède 24 appartements (9 dans Salamanca 1,
 15 dans Salamanca 2) et veut gérer l'ensemble du parc locatif sans réception
 physique.
 

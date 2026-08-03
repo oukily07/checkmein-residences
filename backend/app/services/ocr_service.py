@@ -29,9 +29,29 @@ import re
 from datetime import date
 from io import BytesIO
 
+from app.core.config import settings
+
 logger = logging.getLogger(__name__)
 
 _model = None  # lazy-loaded DocTR predictor, see _get_model()
+
+
+def _configure_torch_threads() -> None:
+    """Cap the intra-op CPU threads for one OCR inference.
+
+    torch defaults to one thread per core, but a single small model call
+    (detection + recognition of one ID photo) doesn't benefit from all of
+    them — the threads contend for the cores and inference gets *slower*.
+    Setting ``OCR_TORCH_THREADS`` (4 by default) right before the predictor
+    loads keeps the event-loop's other work (via ``asyncio.to_thread`` in
+    the upload endpoint) from fighting the OCR for CPU.
+    """
+    try:
+        import torch  # noqa: PLC0415
+
+        torch.set_num_threads(settings.OCR_TORCH_THREADS)
+    except ImportError:  # pragma: no cover — torch absent, rien à régler
+        pass
 
 # ---------------------------------------------------------------------------
 # OpenCV / numpy — optional dependency.
@@ -491,6 +511,7 @@ def warm_model() -> bool:
         logger.warning("python-doctr not installed — OCR will fall back to empty fields")
         return False
     try:
+        _configure_torch_threads()
         _model = ocr_predictor(pretrained=True)
         logger.info("OCR model loaded successfully (cold start absorbed at startup)")
         return True
@@ -511,6 +532,7 @@ def _get_model():
             "python-doctr is not installed. Run: pip install python-doctr[torch] "
             "(already listed in backend/requirements.txt)"
         ) from e
+    _configure_torch_threads()
     _model = ocr_predictor(pretrained=True)
     return _model
 

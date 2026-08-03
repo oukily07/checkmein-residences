@@ -41,6 +41,15 @@ function formatDate(dateStr: string | null | undefined, locale: string): string 
   });
 }
 
+// Date seule "YYYY-MM-DD" (input type="date") → date lisible. On ajoute
+// T00:00:00 pour éviter le décalage de fuseau lors du parsing.
+function formatDay(dateStr: string | null | undefined, locale: string): string {
+  if (!dateStr) return "";
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
+}
+
 const STATUS_ORDER: BookingStatus[] = [
   "pending",
   "link_sent",
@@ -123,6 +132,8 @@ export default function BookingDetailPage() {
   const [editEmail, setEditEmail] = useState("");
   const [editCode, setEditCode] = useState("");
   const [editGuestCount, setEditGuestCount] = useState(1);
+  const [editCheckinDate, setEditCheckinDate] = useState("");
+  const [editCheckoutDate, setEditCheckoutDate] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -174,6 +185,8 @@ export default function BookingDetailPage() {
     setEditEmail(booking.guest_email ?? "");
     setEditCode(booking.access_code);
     setEditGuestCount(booking.number_of_guests);
+    setEditCheckinDate(booking.checkin_date ?? "");
+    setEditCheckoutDate(booking.checkout_date ?? "");
     setEditError(null);
     setShowEdit(true);
   }
@@ -190,6 +203,9 @@ export default function BookingDetailPage() {
         guest_email: editEmail.trim(),
         access_code: editCode.trim(),
         number_of_guests: editGuestCount,
+        // Dates effaçables : chaîne vide → null (la durée est recalculée côté backend)
+        checkin_date: editCheckinDate || null,
+        checkout_date: editCheckoutDate || null,
       });
       setShowEdit(false);
       load();
@@ -221,7 +237,7 @@ export default function BookingDetailPage() {
   // ── Loading ──
   if (loading) {
     return (
-      <div className="space-y-6 animate-reveal max-w-2xl">
+      <div className="space-y-6 animate-reveal">
         <ListSkeleton rows={6} />
       </div>
     );
@@ -230,13 +246,13 @@ export default function BookingDetailPage() {
   // ── Error (seulement si le chargement initial échoue) ──
   if (!booking) {
     return (
-      <div className="max-w-2xl animate-reveal">
+      <div className="animate-reveal">
         <div className="bg-linen rounded-seal shadow-card p-10 text-center border border-stone/70">
           <p className="text-ink/70 text-sm font-medium">
             {error || "Réservation introuvable"}
           </p>
           <button
-            onClick={() => router.push("/dashboard")}
+            onClick={() => router.push("/dashboard?view=reservations")}
             className="mt-4 inline-flex items-center gap-2 bg-brass hover:bg-brass-dark text-linen px-6 py-2.5 rounded-seal text-sm font-medium transition-all"
           >
             Retour au tableau de bord
@@ -252,10 +268,10 @@ export default function BookingDetailPage() {
     .join(" ");
 
   return (
-    <div className="max-w-2xl animate-reveal space-y-6">
+    <div className="animate-reveal space-y-6">
       {/* ── Navigation ── */}
       <button
-        onClick={() => router.push("/dashboard")}
+        onClick={() => router.push("/dashboard?view=reservations")}
         className="inline-flex items-center gap-1.5 text-xs text-ink/40 hover:text-brass transition-colors"
       >
         <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -369,6 +385,35 @@ export default function BookingDetailPage() {
           <div>
             <dt className="text-ink/40 text-xs">Voyageurs</dt>
             <dd className="font-medium text-ink mt-0.5">{booking.number_of_guests}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {/* ── Stay Dates ── */}
+      <div className="bg-linen rounded-seal shadow-card border border-stone/70 p-5">
+        <h3 className="text-sm font-medium text-ink/60 uppercase tracking-wider mb-3">
+          Séjour
+        </h3>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
+          <div>
+            <dt className="text-ink/40 text-xs">Arrivée</dt>
+            <dd className="font-medium text-ink mt-0.5">
+              {booking.checkin_date ? formatDay(booking.checkin_date, locale) : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-ink/40 text-xs">Départ</dt>
+            <dd className="font-medium text-ink mt-0.5">
+              {booking.checkout_date ? formatDay(booking.checkout_date, locale) : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-ink/40 text-xs">Durée</dt>
+            <dd className="font-medium text-ink mt-0.5">
+              {booking.stay_duration
+                ? `${booking.stay_duration} nuit${booking.stay_duration > 1 ? "s" : ""}`
+                : "—"}
+            </dd>
           </div>
         </dl>
       </div>
@@ -625,6 +670,28 @@ export default function BookingDetailPage() {
                   className="border border-stone-dark/40 rounded-seal-sm px-3 py-2 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all text-sm"
                 />
               </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1.5 text-sm">
+                  <span className="font-medium text-ink/70">Arrivée</span>
+                  <input
+                    type="date"
+                    value={editCheckinDate}
+                    onChange={(e) => setEditCheckinDate(e.target.value)}
+                    className="border border-stone-dark/40 rounded-seal-sm px-3 py-2 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all text-sm"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5 text-sm">
+                  <span className="font-medium text-ink/70">Départ</span>
+                  <input
+                    type="date"
+                    value={editCheckoutDate}
+                    onChange={(e) => setEditCheckoutDate(e.target.value)}
+                    min={editCheckinDate || undefined}
+                    className="border border-stone-dark/40 rounded-seal-sm px-3 py-2 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all text-sm"
+                  />
+                </label>
+              </div>
 
               {editError && (
                 <div className="bg-clay-mist text-clay-dark text-sm px-4 py-2.5 rounded-seal-sm border border-clay/20">

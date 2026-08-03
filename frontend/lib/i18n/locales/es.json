@@ -18,6 +18,7 @@
   "step_identity_retake": "Repetir foto",
   "step_identity_upload_error": "Error al escanear — intente de nuevo",
   "step_identity_confirm_error": "Error al confirmar — intente de nuevo",
+  "step_identity_name_mismatch": "El nombre de tu documento no coincide con el de la reserva. Usa el documento de la persona reservada, o contacta con la residencia.",
   "step_identity_photo_tips_title": "📸 Consejos rápidos",
   "step_identity_tip_flat": "Coloque el documento sobre una superficie oscura y plana (reduce reflejos)",
   "step_identity_tip_light": "Buena iluminación, evite el flash directo",

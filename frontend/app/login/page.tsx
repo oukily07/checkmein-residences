@@ -57,7 +57,7 @@ export default function LoginPage() {
               </svg>
             </div>
             <h1 className="text-3xl font-display italic text-ink tracking-wide">
-              CheckMeIn
+              CheckMeIn Résidences
             </h1>
             <div className="divider-wax mt-4 mb-3">
               <div className="divider-wax-dot" />
@@ -150,7 +150,7 @@ export default function LoginPage() {
 
           {/* Footer */}
           <p className="text-center text-xs text-ink/30 mt-8">
-            <span className="font-display italic text-ink/30 tracking-wide">CheckMeIn</span> &copy; {new Date().getFullYear()}
+            <span className="font-display italic text-ink/30 tracking-wide">CheckMeIn Résidences</span> &copy; {new Date().getFullYear()}
           </p>
         </div>
       </div>

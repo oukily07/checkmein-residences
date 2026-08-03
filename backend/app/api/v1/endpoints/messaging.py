@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_residence_id
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.models.guest import Guest
 from app.models.message import MessageDirection, MessageStatus, MessageType
@@ -36,14 +37,31 @@ def _verify_infobip_webhook(x_webhook_secret: str | None) -> None:
     comparison, so a forged POST from the open internet is rejected before
     it can create fake inbound messages or delivery reports.
 
-    If INFOBIP_WEBHOOK_SECRET isn't set yet (e.g. local dev before it's
-    been configured in the Infobip portal), we let requests through so
-    development isn't blocked — but this must be set before going live.
+    Trois cas :
+      - Secret configuré      → comparé à temps constant ; écart → 401.
+      - Infobip activé mais secret absent (``INFOBIP_BASE_URL`` défini, pas de
+        secret) → on REFUSE (503) : un webhook public sans secret peut être
+        forgé (création de messages entrants/delivery reports factices). C'est
+        une erreur de config serveur, d'où le 503 plutôt que 401.
+      - Rien de configuré (dev local) → on laisse passer pour ne pas bloquer.
     """
-    if not settings.INFOBIP_WEBHOOK_SECRET:
+    if settings.INFOBIP_WEBHOOK_SECRET:
+        if not x_webhook_secret or not hmac.compare_digest(x_webhook_secret, settings.INFOBIP_WEBHOOK_SECRET):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
         return
-    if not x_webhook_secret or not hmac.compare_digest(x_webhook_secret, settings.INFOBIP_WEBHOOK_SECRET):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret")
+    if settings.INFOBIP_BASE_URL:
+        # Infobip activé en production mais secret manquant → fail-closed.
+        logger.error("INFOBIP_WEBHOOK_SECRET is not set but Infobip is configured — refusing webhook (fail-closed)")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Webhook not configured — set INFOBIP_WEBHOOK_SECRET",
+        )
+
+
+# Protection contre les abus sur les webhooks publics : le secret (s'il est
+# configuré) filtre déjà la grande majorité, mais un rate limit IP évite le
+# bourrage/le flood résiduel quand le secret est absent en dev.
+_WEBHOOK_RATE_LIMIT = "60/minute"
 
 
 # ---- Request/Response models ----
@@ -256,6 +274,7 @@ def mark_thread_read(
 # ---- Webhooks (public, no auth) ----
 
 @router.post("/webhooks/infobip/inbound")
+@limiter.limit(_WEBHOOK_RATE_LIMIT)
 async def infobip_inbound_webhook(
     request: Request,
     db: Session = Depends(get_db),
@@ -277,6 +296,7 @@ async def infobip_inbound_webhook(
 
 
 @router.post("/webhooks/infobip/delivery")
+@limiter.limit(_WEBHOOK_RATE_LIMIT)
 async def infobip_delivery_webhook(
     request: Request,
     db: Session = Depends(get_db),

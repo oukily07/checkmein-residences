@@ -68,7 +68,7 @@ def downgrade():
         sa.Column("check_in_id", sa.UUID(), sa.ForeignKey("check_ins.id", ondelete="CASCADE"), nullable=False),
         sa.Column(
             "reminder_type",
-            sa.Enum("breakfast", "lunch", "dinner", "checkout", name="remindertype"),
+            sa.Enum("breakfast", "lunch", "dinner", "checkout", name="remindertype", create_type=False),
             nullable=False,
         ),
         sa.Column("reminder_date", sa.String(), nullable=False),

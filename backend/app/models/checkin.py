@@ -59,6 +59,13 @@ class CheckIn(UUIDPKMixin, TimestampMixin, Base):
     - Afficher les bonnes dates sur la page client
     """
 
+    stay_duration: Mapped[int | None] = mapped_column(Integer)
+    """Durée du séjour en jours — utilisée pour:
+    - Envoyer les rappels de checkout la veille
+    - Calculer automatiquement checkout_date si non fournie
+    - Afficher la durée dans le tableau de bord admin
+    """
+
     booking_reference: Mapped[str | None] = mapped_column(String(100))
     """Référence de réservation Booking.com, Airbnb, etc. Saisie facultative
     par l'hôte pour pouvoir retrouver la réservation externe."""

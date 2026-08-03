@@ -10,7 +10,6 @@ const EMPTY: FormState = {
   name: "",
   logo_url: null,
   welcome_message: null,
-  reception_phone: null,
   whatsapp_number: null,
   emergency_contact: null,
 };
@@ -44,7 +43,6 @@ const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }
       </svg>
     ),
     fields: [
-      { key: "reception_phone", label: "Téléphone d'accueil", type: "phone", placeholder: "+212 5XX XX XX XX" },
       { key: "whatsapp_number", label: "WhatsApp (envoi automatique)", type: "phone", placeholder: "+212 6XX XX XX XX" },
       { key: "emergency_contact", label: "Contact d'urgence", type: "phone", placeholder: "+212 6XX XX XX XX" },
     ],

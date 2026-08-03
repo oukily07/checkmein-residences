@@ -24,8 +24,8 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CheckMeIn",
-  description: "Enregistrement numérique pour hôtels",
+  title: "CheckMeIn Résidences",
+  description: "Accès autonome aux appartements meublés",
 };
 
 export default function RootLayout({

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -22,12 +22,17 @@ class BookingCreateInput(BaseModel):
     guest_phone: str = Field(..., min_length=8, max_length=16, description="Numéro de téléphone du client")
     guest_email: EmailStr = Field(..., description="Email du client — obligatoire, canal d'envoi du lien")
     number_of_guests: int = Field(default=1, ge=1, le=20)
+    stay_duration: int | None = Field(default=None, ge=1, le=365, description="Durée du séjour en jours (pour rappels/check-out)")
+    checkin_date: date | None = Field(default=None, description="Date d'arrivée (YYYY-MM-DD)")
+    checkout_date: date | None = Field(default=None, description="Date de départ (YYYY-MM-DD)")
 
 
 class BookingUpdateInput(BaseModel):
     """Payload pour la modification d'une réservation (PATCH /reservations/{id}).
 
     Tous les champs sont optionnels — seuls les champs fournis sont mis à jour.
+    Une valeur `null` explicite efface un champ effaçable (checkin_date,
+    checkout_date, stay_duration).
     """
     room_id: uuid.UUID | None = None
     access_code: str | None = Field(default=None, min_length=1, max_length=50)
@@ -35,6 +40,9 @@ class BookingUpdateInput(BaseModel):
     guest_phone: str | None = Field(default=None, min_length=8, max_length=16)
     guest_email: EmailStr | None = None
     number_of_guests: int | None = Field(default=None, ge=1, le=20)
+    stay_duration: int | None = Field(default=None, ge=1, le=365, description="Durée du séjour en jours")
+    checkin_date: date | None = Field(default=None, description="Date d'arrivée (YYYY-MM-DD)")
+    checkout_date: date | None = Field(default=None, description="Date de départ (YYYY-MM-DD)")
 
 
 class BookingOut(BaseModel):
@@ -47,6 +55,9 @@ class BookingOut(BaseModel):
     created_by_staff_id: uuid.UUID | None
     status: CheckInStatus
     number_of_guests: int
+    stay_duration: int | None = None
+    checkin_date: date | None = None
+    checkout_date: date | None = None
     access_code: str
     guest_name: str | None  # from Guest.first_name
     guest_phone: str
@@ -69,6 +80,9 @@ class BookingListOut(BaseModel):
     guest_last_name: str | None
     guest_phone: str
     status: CheckInStatus
+    stay_duration: int | None = None
+    checkin_date: date | None = None
+    checkout_date: date | None = None
     identity_verified: bool
     signed: bool
     access_code: str
@@ -88,6 +102,9 @@ class BookingDetailOut(BaseModel):
     created_by_staff_id: uuid.UUID | None
     status: CheckInStatus
     number_of_guests: int
+    stay_duration: int | None = None
+    checkin_date: date | None = None
+    checkout_date: date | None = None
     access_code: str
     guest_phone: str
     guest_email: str | None
@@ -157,14 +174,19 @@ class IdentityConfirmInput(BaseModel):
     """Step 4 — guest confirms OCR-extracted fields before saving.
 
     Une seule pièce d'identité par réservation (client Salamanca).
+
+    Bornes alignées sur les colonnes String(255) de la table guests : un
+    champ démesuré échouerait en 500 à l'insertion (violation de contrainte)
+    ; la validation le refuse proprement en 422. ``first_name``/``last_name``
+    sont requis (le portail de sécurité du nom les confronte au réservé).
     """
-    first_name: str
-    last_name: str
-    date_of_birth: str | None = None
-    nationality: str | None = None
-    gender: str | None = None
-    document_number: str | None = None
-    expiration_date: str | None = None
+    first_name: str = Field(..., min_length=1, max_length=255)
+    last_name: str = Field(..., min_length=1, max_length=255)
+    date_of_birth: str | None = Field(default=None, max_length=30)
+    nationality: str | None = Field(default=None, max_length=100)
+    gender: str | None = Field(default=None, max_length=30)
+    document_number: str | None = Field(default=None, max_length=50)
+    expiration_date: str | None = Field(default=None, max_length=30)
 
 
 class SignatureInput(BaseModel):

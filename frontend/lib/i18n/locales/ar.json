@@ -18,6 +18,7 @@
   "step_identity_retake": "إعادة التقاط الصورة",
   "step_identity_upload_error": "فشل مسح المستند — يرجى المحاولة مرة أخرى",
   "step_identity_confirm_error": "فشل تأكيد الهوية — يرجى المحاولة مرة أخرى",
+  "step_identity_name_mismatch": "الاسم في وثيقتك لا يطابق اسم الحجز. استخدم وثيقة الشخص المحجوز أو تواصل مع الإقامة.",
   "step_identity_photo_tips_title": "📸 نصائح سريعة",
   "step_identity_tip_flat": "ضع الوثيقة على سطح داكن ومسطح (يقلل البريق)",
   "step_identity_tip_light": "تأكد من الإضاءة الجيدة، تجنب الفلاش المباشر",

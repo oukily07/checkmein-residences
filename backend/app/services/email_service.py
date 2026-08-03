@@ -10,6 +10,7 @@ accepte un paramètre ``lang`` — None retombe sur le français (langue par
 défaut, cf. brief client).
 """
 
+import html
 import logging
 from typing import Optional
 
@@ -30,8 +31,41 @@ EMAIL_LANGS = ("en", "fr", "es", "de", "ar")
 DEFAULT_LANG = "fr"
 
 
+def _esc(value: object) -> str:
+    """Échappe une valeur avant interpolation dans un HTML d'email.
+
+    Anti-injection : un nom de guest, un mot de passe WiFi ou un numéro de
+    téléphone ne doivent JAMAIS pouvoir injecter du markup/script dans
+    l'email (``<img onerror=...>`` etc.). ``None`` → ``""``.
+    """
+    if value is None:
+        return ""
+    return html.escape(str(value), quote=True)
+
+
 def _tr(lang: str | None, key: str, **params) -> str:
-    """Retourne la traduction de ``key`` pour ``lang`` (fallback fr)."""
+    """Retourne la traduction de ``key`` pour ``lang`` (fallback fr).
+
+    Toutes les valeurs interpolées sont échappées HTML : elles proviennent de
+    saisies hôte/guest (nom, téléphone, mot de passe wifi…) et seraient sinon
+    injectées telles quelles dans le corps de l'email.
+    """
+    l = lang if lang in EMAIL_LANGS else DEFAULT_LANG
+    template = EMAIL_I18N[key].get(l) or EMAIL_I18N[key][DEFAULT_LANG]
+    if not params:
+        return template
+    escaped = {k: _esc(v) for k, v in params.items()}
+    return template.format(**escaped)
+
+
+def _tr_raw(lang: str | None, key: str, **params) -> str:
+    """Comme :func:`_tr` mais SANS échappement.
+
+    Réservé aux fragments localisés qui sont *ensuite* réinterpolés par
+    ``_tr`` (l'échappement final a lieu une seule fois à la frontière HTML).
+    Ne JAMAIS interpoler le résultat directement dans un HTML — uniquement
+    comme paramètre d'un appel ``_tr`` qui l'échappera.
+    """
     l = lang if lang in EMAIL_LANGS else DEFAULT_LANG
     template = EMAIL_I18N[key].get(l) or EMAIL_I18N[key][DEFAULT_LANG]
     return template.format(**params) if params else template
@@ -423,6 +457,12 @@ def _build_html_email(
     lang: Optional[str] = None,
 ) -> str:
     """Construit le HTML de l'email de réservation."""
+    # Échappement anti-injection : ces valeurs (hôte/guest) sont interpolées
+    # telles quelles dans le HTML — résidence_name et access_code compris.
+    safe_residence_name = _esc(residence_name) or "Résidences Salamanca"
+    safe_access_code = _esc(access_code) if access_code else None
+    safe_booking_url = _esc(booking_url)
+
     greeting_line = f"<p style='font-size:16px;line-height:1.5;color:#555;'>{greeting}<br>{_tr(lang, 'booking_intro')}</p>"
 
     code_block = ""
@@ -433,7 +473,7 @@ def _build_html_email(
                 {_tr(lang, 'access_code_label')}
             </p>
             <p style="margin:0;font-family:'Courier New',monospace;font-size:28px;font-weight:700;color:#3b5e4a;letter-spacing:6px;">
-                {access_code}
+                {safe_access_code}
             </p>
         </div>
         <p style="font-size:14px;line-height:1.5;color:#777;">
@@ -454,7 +494,7 @@ def _build_html_email(
                     <tr>
                         <td style="padding:40px 32px 32px;">
                             <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#1a1a1a;">
-                                {residence_name or "Résidences Salamanca"}
+                                {safe_residence_name}
                             </h1>
                             {greeting_line}
 
@@ -462,7 +502,7 @@ def _build_html_email(
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;">
                                 <tr>
                                     <td align="center">
-                                        <a href="{booking_url}"
+                                        <a href="{safe_booking_url}"
                                            style="display:inline-block;background:#b8a478;color:#ffffff;text-decoration:none;
                                                   font-size:16px;font-weight:500;padding:14px 36px;border-radius:10px;">
                                             {_tr(lang, 'booking_cta')}
@@ -474,7 +514,7 @@ def _build_html_email(
                             <p style="font-size:14px;line-height:1.5;color:#999;text-align:center;">
                                 {_tr(lang, 'booking_fallback')}
                                 <br>
-                                <a href="{booking_url}" style="color:#b8a478;word-break:break-all;font-size:13px;">{booking_url}</a>
+                                <a href="{safe_booking_url}" style="color:#b8a478;word-break:break-all;font-size:13px;">{safe_booking_url}</a>
                             </p>
 
                             {code_block}
@@ -505,7 +545,12 @@ def _build_reminder_html(
     lang: Optional[str] = None,
 ) -> str:
     """Construit le HTML de l'email de rappel de check-out."""
-    room_line = _tr(lang, "reminder_room", number=room_number) if room_number else _tr(lang, "reminder_room_generic")
+    safe_residence_name = _esc(residence_name) or "Résidences Salamanca"
+    safe_parking_info = _esc(parking_info)
+    # Fragment localisé construit SANS échappement (via _tr_raw) : il est
+    # réinterpolé par _tr plus bas, qui l'échappera une seule fois. Un _tr()
+    # ici produirait un double-échappement (``&amp;amp;`` affiché en clair).
+    room_line = _tr_raw(lang, "reminder_room", number=room_number) if room_number else _tr_raw(lang, "reminder_room_generic")
     parking_line = ""
     if parking_info:
         parking_line = f"""
@@ -516,7 +561,7 @@ def _build_reminder_html(
                         <td width="32" valign="top" style="font-size:18px;color:#b8a478;">🅿</td>
                         <td style="font-size:14px;line-height:1.5;color:#555;">
                             <strong style="color:#333;">{_tr(lang, 'parking')}</strong><br>
-                            {parking_info}
+                            {safe_parking_info}
                         </td>
                     </tr>
                 </table>
@@ -537,7 +582,7 @@ def _build_reminder_html(
                     <tr>
                         <td style="padding:40px 32px 32px;">
                             <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#1a1a1a;">
-                                🏡 {residence_name or "Résidences Salamanca"}
+                                🏡 {safe_residence_name}
                             </h1>
 
                             <p style="font-size:16px;line-height:1.5;color:#555;">
@@ -660,6 +705,19 @@ def _build_confirmation_html(
     lang: str | None = None,
 ) -> str:
     """Construit le HTML de l'email de confirmation récapitulatif."""
+    # Échappement anti-injection de toutes les valeurs interpolées dans le
+    # HTML (config hôte / données guest) — les URLs Google Maps sont
+    # construites depuis la valeur brute puis échappées à leur tour.
+    safe_residence_name = _esc(residence_name) or "Résidences Salamanca"
+    safe_access_code = _esc(access_code) if access_code else None
+    safe_checkin_time = _esc(checkin_time)
+    safe_checkout_time = _esc(checkout_time)
+    safe_address = _esc(address)
+    safe_parking_info = _esc(parking_info)
+    safe_house_rules = _esc(house_rules)
+    safe_arrival_instructions = _esc(arrival_instructions)
+    safe_residence_guide = _esc(residence_guide)
+
     sections = ""
 
     # Code d'accès
@@ -672,7 +730,7 @@ def _build_confirmation_html(
                         {_tr(lang, 'access_code_label')}
                     </p>
                     <p style="margin:0;font-family:'Courier New',monospace;font-size:28px;font-weight:700;color:#3b5e4a;letter-spacing:6px;">
-                        {access_code}
+                        {safe_access_code}
                     </p>
                 </div>
             </td>
@@ -689,12 +747,14 @@ def _build_confirmation_html(
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                                 <tr>
                                     <td style="font-size:14px;font-weight:600;color:#333;padding:0 0 8px;">
-                                        {'📍' if address else ''} {address or ''}
+                                        {'📍' if address else ''} {safe_address}
                                     </td>
                                 </tr>"""
-        maps_href = google_maps_url or (
+        # URL construite depuis la valeur brute (l'adresse est échappée pour
+        # l'attribut href — pas de sortie d'attribut possible).
+        maps_href = _esc(google_maps_url or (
             f"https://maps.google.com/?q={address.replace(' ', '+')}" if address else None
-        )
+        ))
         if maps_href:
             sections += f"""
                                 <tr>
@@ -708,7 +768,7 @@ def _build_confirmation_html(
             sections += f"""
                                 <tr>
                                     <td style="padding:4px 0 0;font-size:13px;color:#555;">
-                                        🅿 {parking_info}
+                                        🅿 {safe_parking_info}
                                     </td>
                                 </tr>"""
         sections += """
@@ -726,13 +786,13 @@ def _build_confirmation_html(
             time_cells += f"""
                         <td width="50%" style="padding:8px 8px 8px 0;font-size:13px;color:#555;">
                             <strong style="color:#333;">{_tr(lang, 'conf_arrival')}</strong><br>
-                            {checkin_time}
+                            {safe_checkin_time}
                         </td>"""
         if checkout_time:
             time_cells += f"""
                         <td width="50%" style="padding:8px 0 8px 8px;font-size:13px;color:#555;">
                             <strong style="color:#333;">{_tr(lang, 'conf_checkout')}</strong><br>
-                            {checkout_time}
+                            {safe_checkout_time}
                         </td>"""
         sections += f"""
         <tr>
@@ -782,7 +842,7 @@ def _build_confirmation_html(
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
                             <strong style="color:#333;">🏠 {_tr(lang, 'conf_arrival_instructions')}</strong><br>
-                            {arrival_instructions}
+                            {safe_arrival_instructions}
                         </td>
                     </tr>
                 </table>
@@ -798,7 +858,7 @@ def _build_confirmation_html(
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
                             <strong style="color:#333;">📋 {_tr(lang, 'conf_house_rules')}</strong><br>
-                            {house_rules}
+                            {safe_house_rules}
                         </td>
                     </tr>
                 </table>
@@ -814,7 +874,7 @@ def _build_confirmation_html(
                     <tr>
                         <td style="padding:16px 20px;font-size:13px;color:#555;">
                             <strong style="color:#333;">📖 {_tr(lang, 'conf_guide')}</strong><br>
-                            {residence_guide}
+                            {safe_residence_guide}
                         </td>
                     </tr>
                 </table>
@@ -856,7 +916,7 @@ def _build_confirmation_html(
                     <tr>
                         <td style="padding:40px 32px 32px;">
                             <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#1a1a1a;">
-                                {residence_name or "Résidences Salamanca"}
+                                {safe_residence_name}
                             </h1>
 
                             <p style="font-size:16px;line-height:1.5;color:#555;">

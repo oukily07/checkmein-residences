@@ -136,7 +136,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     }
 
     try {
-      const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined, side) as OcrResult;
+      const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined, side, params.code) as OcrResult;
 
       if (side === "back") {
         // Stocker le résultat verso
@@ -294,15 +294,19 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     setLoading(true);
     setError(null);
     try {
-      const result = await api.confirmIdentity(checkinId, {
-        first_name: extracted.first_name ?? "",
-        last_name: extracted.last_name ?? "",
-        date_of_birth: extracted.date_of_birth ?? undefined,
-        nationality: extracted.nationality ?? undefined,
-        gender: extracted.gender ?? undefined,
-        document_number: extracted.document_number ?? undefined,
-        expiration_date: extracted.expiration_date ?? undefined,
-      });
+      const result = await api.confirmIdentity(
+        checkinId,
+        {
+          first_name: extracted.first_name ?? "",
+          last_name: extracted.last_name ?? "",
+          date_of_birth: extracted.date_of_birth ?? undefined,
+          nationality: extracted.nationality ?? undefined,
+          gender: extracted.gender ?? undefined,
+          document_number: extracted.document_number ?? undefined,
+          expiration_date: extracted.expiration_date ?? undefined,
+        },
+        params.code,
+      );
       if (result.has_mismatch) {
         setMismatchFields(result.mismatch_fields);
         setLoading(false);
@@ -312,6 +316,8 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     } catch (e) {
       if (e instanceof Error && "status" in e && (e as any).status === 410) {
         setError(t("checkin_link_expired"));
+      } else if (e instanceof Error && "status" in e && (e as any).status === 409) {
+        setError(t("step_identity_name_mismatch"));
       } else {
         setError(t("step_identity_confirm_error"));
       }

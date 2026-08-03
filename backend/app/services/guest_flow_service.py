@@ -35,6 +35,7 @@ from app.models.signature import Signature
 from app.schemas.checkin import IdentityConfirmInput, SignatureInput
 from app.services import email_service, notification_service, storage_service
 from app.services.booking_service import is_booking_link_expired
+from app.services.ocr_utils import _MAX_NORMALISED_DISTANCE_RATIO, levenshtein
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +170,151 @@ def _compute_mismatches(payload: IdentityConfirmInput, ocr_fields: dict) -> dict
     return mismatches
 
 
+class IdentityNameMismatchError(Exception):
+    """La carte scannée porte un nom qui ne correspond pas au voyageur réservé.
+
+    Levée par ``confirm_identity`` quand l'OCR (ou à défaut la saisie) lit un
+    nom manifestement différent du nom saisi par l'hôte à la création de la
+    réservation. L'identité n'est alors PAS vérifiée : le voyageur doit
+    scanner sa propre carte (ou l'hôte corriger le nom de la réservation).
+    """
+
+
+class IdentityDocumentRequiredError(Exception):
+    """Aucune pièce d'identité n'a été scannée alors que l'appartement
+    l'exige (``requires_identity_scan``).
+
+    Levée par ``confirm_identity`` quand ``docs`` est vide sur un appartement
+    qui requiert un scan. Sans cette garde, le statut passerait à
+    ``IDENTITY_VERIFIED`` et le code d'accès serait dévoilé à quelqu'un qui
+    n'a jamais présenté sa carte — le portail « nom réservé » serait
+    contourné (on ne peut confronter une carte qui n'existe pas).
+    """
+
+
+# Titres civils qu'un hôte peut avoir saisis avec le nom ("M. Dupont").
+# Si le champ réservé se normalise en l'un d'eux, il n'apporte aucune
+# information de comparaison et est ignoré.
+_CIVIL_TITLES = {"m", "mr", "mrs", "ms", "mme", "mm", "dr"}
+
+
+def _normalise_name(value: str | None) -> str:
+    """Normalise un nom pour la comparaison et neutralise un titre seul."""
+    norm = _normalize_for_compare(value)
+    return "" if norm in _CIVIL_TITLES else norm
+
+
+def _name_to_tokens(value: str | None) -> list[str]:
+    """Découpe un nom en mots normalisés (minuscules, sans accents).
+
+    Garde les frontières de mots : « Jean Pierre » → ["jean", "pierre"]
+    (contrairement à ``_normalise_name`` qui écrase tout en une chaîne).
+    Les titres civils (« M. », « Mme ») sont écartés.
+    """
+    if not value:
+        return []
+    tokens: list[str] = []
+    for word in value.split():
+        norm = _normalize_for_compare(word)
+        if norm and norm not in _CIVIL_TITLES:
+            tokens.append(norm)
+    return tokens
+
+
+def _token_ratio(token: str, candidates: list[str]) -> float:
+    """Ratio de distance normalisée d'un mot vers son meilleur candidat.
+
+    1.0 si aucun candidat (le mot est sans contrepartie → inexpliqué).
+    """
+    if not candidates:
+        return 1.0
+    return min(levenshtein(token, c) / max(len(token), len(c)) for c in candidates)
+
+
+def _compare_name_field(source_tokens: list[str], booked_tokens: list[str], field: str) -> tuple[str, str | None]:
+    """Compare un champ de nom (prénom OU nom) mot par mot.
+
+    Tolère une petite typo (≤ ``_MAX_NORMALISED_DISTANCE_RATIO``) et un nom
+    composé découpé autrement. Un écart net des DEUX côtés → blocage ; un mot
+    en plus ou en moins d'un seul côté (prénom composé, lecture partielle)
+    → drapeau.
+    """
+    if not booked_tokens or not source_tokens:
+        return ("ok", None)  # pas de référence réservée ou rien de lu/saisi
+    unmatched = [t for t in source_tokens if _token_ratio(t, booked_tokens) > _MAX_NORMALISED_DISTANCE_RATIO]
+    booked_unmatched = [t for t in booked_tokens if _token_ratio(t, source_tokens) > _MAX_NORMALISED_DISTANCE_RATIO]
+    if unmatched and booked_unmatched:
+        return ("block", field)
+    if (
+        not unmatched
+        and not booked_unmatched
+        and len(source_tokens) == len(booked_tokens)
+        and all(_token_ratio(t, booked_tokens) == 0 for t in source_tokens)
+    ):
+        return ("ok", None)
+    return ("flag", None)
+
+
+def _evaluate_booked_name_gate(
+    booked_first: str | None,
+    booked_last: str | None,
+    ocr_first: str | None,
+    ocr_last: str | None,
+    payload_first: str | None,
+    payload_last: str | None,
+) -> tuple[str, str | None]:
+    """Compare le nom réservé par l'hôte à la carte scannée.
+
+    L'OCR (lecture du document physique) est la référence prioritaire ; si un
+    champ n'a pas été lu, on retombe sur la saisie du voyageur (payload).
+
+    Renvoie ``("ok"|"flag"|"block", champ)`` :
+      - ``ok``    → même nom après normalisation
+      - ``flag``  → écart faible (≤ ``_MAX_NORMALISED_DISTANCE_RATIO``) — typo
+        OCR probable, ou nom composé lu en partie / avec un prénom en plus ou
+        en moins → confirme mais signale au host
+      - ``block`` → la carte n'est pas celle du voyageur réservé (un mot du
+        nom de famille scanné absent du réservé, ou écart net des deux côtés)
+
+    Un champ réservé vide (ex. nom de famille non fourni) est ignoré : seule
+    la partie du nom que l'hôte a réellement fournie est confrontée à la
+    carte.
+
+    Les noms composés sont tolérés quel que soit le découpage OU l'ordre :
+    « Mohamed El Amrani » réservé et « MOHAMED EL AMRANI » comme
+    « EL AMRANI MOHAMED » lus désignent la même personne. Le nom de famille
+    reste discriminant : un mot du nom scanné absent du réservé bloque.
+    """
+    booked_first_norm = _normalise_name(booked_first)
+    booked_last_norm = _normalise_name(booked_last)
+    src_first = ocr_first if ocr_first else payload_first
+    src_last = ocr_last if ocr_last else payload_last
+
+    if not booked_first_norm and not booked_last_norm:
+        return ("ok", None)  # aucune référence réservée
+
+    # Nom complet réservé → comparer TOUT le nom scanné : les champs de l'OCR
+    # peuvent être découpés ou inversés différemment du nom saisi par l'hôte.
+    if booked_first_norm and booked_last_norm:
+        booked_tokens = _name_to_tokens(booked_first) + _name_to_tokens(booked_last)
+        src_tokens = _name_to_tokens(src_first) + _name_to_tokens(src_last)
+
+        # Un mot du NOM DE FAMILLE scanné absent du réservé = autre famille.
+        # (Le prénom est moins discriminant : un prénom composé lu en plus ou
+        # en moins ne bloque pas — drapeau.)
+        for t in _name_to_tokens(src_last):
+            if _token_ratio(t, booked_tokens) > _MAX_NORMALISED_DISTANCE_RATIO:
+                return ("block", "last_name")
+
+        return _compare_name_field(src_tokens, booked_tokens, "first_name")
+
+    # Seul un des deux champs a été réservé : le champ absent n'est pas une
+    # référence — on ne compare que le champ fourni par l'hôte.
+    if booked_first_norm:
+        return _compare_name_field(_name_to_tokens(src_first), _name_to_tokens(booked_first), "first_name")
+    return _compare_name_field(_name_to_tokens(src_last), _name_to_tokens(booked_last), "last_name")
+
+
 def confirm_identity(
     db: Session,
     residence_id: uuid.UUID,
@@ -194,12 +340,10 @@ def confirm_identity(
         )
 
     guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
-    if guest:
-        guest.first_name = payload.first_name or guest.first_name
-        guest.last_name = payload.last_name or guest.last_name
-        guest.date_of_birth = payload.date_of_birth or guest.date_of_birth
-        guest.nationality = payload.nationality or guest.nationality
-        guest.gender = payload.gender or guest.gender
+    # Référence du nom réservé par l'hôte — capturée AVANT toute mutation,
+    # elle sert de porte d'entrée de sécurité face à la carte scannée.
+    booked_first = guest.first_name if guest else None
+    booked_last = guest.last_name if guest else None
 
     # Fusionner les parsed_fields de toutes les faces (recto + verso) pour
     # la comparaison : le verso (MRZ) est prioritaire pour les champs
@@ -210,6 +354,9 @@ def confirm_identity(
         .order_by(IdentityDocument.created_at.asc())
         .all()
     )
+    # L'appartement peut exiger un scan d'identité (ou non) — sert de garde
+    # quand aucune pièce n'a été scannée.
+    room = db.query(Room).filter(Room.id == checkin.room_id).first()
     merged_parsed: dict = {}
     for d in docs:
         if d.parsed_fields:
@@ -234,9 +381,48 @@ def confirm_identity(
                     if key not in merged_parsed and d.parsed_fields.get(key):
                         merged_parsed[key] = d.parsed_fields[key]
 
+    # Portail de sécurité : la carte scannée doit être celle du voyageur
+    # réservé. En cas d'écart net, on refuse la vérification (le host voit le
+    # drapeau sur le document, le statut ne passe pas à IDENTITY_VERIFIED).
     mismatches: dict[str, bool] = {}
     if docs:
         mismatches = _compute_mismatches(payload, merged_parsed)
+        gate_state, gate_field = _evaluate_booked_name_gate(
+            booked_first,
+            booked_last,
+            merged_parsed.get("first_name"),
+            merged_parsed.get("last_name"),
+            payload.first_name,
+            payload.last_name,
+        )
+        if gate_state == "block":
+            for d in docs:
+                d.mismatch_fields = {"booked_name": True}
+            db.commit()
+            raise IdentityNameMismatchError(
+                "The name on the scanned document does not match the name "
+                "on the reservation — identity cannot be verified."
+            )
+        if gate_state == "flag":
+            mismatches["booked_name"] = True
+    elif room is None or room.requires_identity_scan:
+        # Aucun document scanné alors que l'appartement exige un scan
+        # d'identité : refuser. Sans cette garde, le statut passerait à
+        # IDENTITY_VERIFIED et le code d'accès serait dévoilé à quelqu'un qui
+        # n'a jamais présenté sa carte — le portail serait contourné.
+        raise IdentityDocumentRequiredError(
+            "This residence requires an identity document — please scan your "
+            "ID before confirming."
+        )
+
+    if guest:
+        guest.first_name = payload.first_name or guest.first_name
+        guest.last_name = payload.last_name or guest.last_name
+        guest.date_of_birth = payload.date_of_birth or guest.date_of_birth
+        guest.nationality = payload.nationality or guest.nationality
+        guest.gender = payload.gender or guest.gender
+
+    if docs:
         # Marquer TOUS les documents comme confirmés
         for d in docs:
             d.is_confirmed_by_guest = True

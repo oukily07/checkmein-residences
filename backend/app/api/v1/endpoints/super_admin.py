@@ -109,6 +109,8 @@ def create_residence(
     profile = StaffProfile(
         id=new_user_id,
         residence_id=residence.id,
+        email=payload.admin_email,
+        hashed_password="supabase-auth",
         full_name=payload.admin_full_name,
         role=StaffRole.ADMIN,
         is_active=True,

@@ -1,6 +1,8 @@
-from fastapi import APIRouter, Depends
+import uuid
 
-from app.api.deps import get_current_residence_id, get_current_user, require_role
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.api.deps import get_current_user, require_role
 from app.db.session import get_db
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.auth import CurrentUser, StaffInviteRequest
@@ -20,20 +22,30 @@ def get_me(current_user: CurrentUser = Depends(get_current_user)):
 @router.post("/staff/invite", response_model=CurrentUser)
 def invite_staff(
     payload: StaffInviteRequest,
-    residence_id=Depends(get_current_residence_id),
-    _admin=Depends(require_role(StaffRole.ADMIN)),
+    _super=Depends(require_role(StaffRole.SUPER_ADMIN)),
     db: Session = Depends(get_db),
 ):
-    profile = staff_service.invite_staff_member(db, residence_id, payload)
+    """Inviter un membre du staff — RÉSERVÉ au super admin.
+
+    Décision produit : un host (``admin``) ne peut pas ajouter de staff /
+    équipe ; seul le panneau super admin (backend) peut inviter, et doit
+    viser explicitement une résidence (``payload.residence_id``). Un host
+    qui tenterait cet appel obtient 403.
+    """
+    if not payload.residence_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="residence_id is required for a super-admin invite")
+    profile = staff_service.invite_staff_member(db, payload.residence_id, payload)
     return CurrentUser(id=profile.id, email=payload.email, role=profile.role, residence_id=profile.residence_id)
 
 
 @router.get("/staff", response_model=list[CurrentUser])
 def list_staff(
-    residence_id=Depends(get_current_residence_id),
-    _admin=Depends(require_role(StaffRole.ADMIN)),
+    residence_id: uuid.UUID,
+    _super=Depends(require_role(StaffRole.SUPER_ADMIN)),
     db: Session = Depends(get_db),
 ):
+    """Lister le staff d'une résidence — RÉSERVÉ au super admin (voir
+    la décision produit ci-dessus). ``residence_id`` passé en query param."""
     profiles = db.query(StaffProfile).filter(StaffProfile.residence_id == residence_id, StaffProfile.is_active.is_(True)).all()
     # email isn't stored locally (Supabase Auth owns it) — left blank here;
     # fetch via admin.auth.admin.get_user_by_id if the dashboard needs to

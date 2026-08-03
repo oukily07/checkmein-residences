@@ -18,6 +18,7 @@
   "step_identity_retake": "Foto wiederholen",
   "step_identity_upload_error": "Scannen fehlgeschlagen — bitte erneut versuchen",
   "step_identity_confirm_error": "Bestätigung fehlgeschlagen — bitte erneut versuchen",
+  "step_identity_name_mismatch": "Der Name auf Ihrem Ausweis stimmt nicht mit dem Namen der Buchung überein. Verwenden Sie den Ausweis der gebuchten Person oder kontaktieren Sie die Residenz.",
   "step_identity_photo_tips_title": "📸 Tipps fürs Foto",
   "step_identity_tip_flat": "Legen Sie das Dokument auf eine dunkle, glatte Fläche (weniger Blendung)",
   "step_identity_tip_light": "Sorgen Sie für gutes Licht, vermeiden Sie direktes Blitzlicht",

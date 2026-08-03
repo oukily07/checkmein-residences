@@ -25,11 +25,15 @@ export default function SignPage({ params }: { params: { code: string } }) {
     setError(null);
     try {
       const imageBase64 = sigRef.current.getTrimmedCanvas().toDataURL("image/png");
-      await api.sign(checkinId, {
-        image_base64: imageBase64,
-        accepted_terms: acceptedTerms,
-        accepted_privacy_policy: acceptedPrivacy,
-      });
+      await api.sign(
+        checkinId,
+        {
+          image_base64: imageBase64,
+          accepted_terms: acceptedTerms,
+          accepted_privacy_policy: acceptedPrivacy,
+        },
+        params.code,
+      );
       router.push(`/r/${params.code}/checkin/done`);
     } catch (e) {
       if (e instanceof Error && "status" in e && (e as any).status === 410) {

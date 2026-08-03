@@ -1,6 +1,6 @@
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.models.staff_profile import StaffRole
 
@@ -13,10 +13,31 @@ class CurrentUser(BaseModel):
 
 
 class StaffInviteRequest(BaseModel):
-    """Residence admin invites a staff member by email. Backend calls
-    Supabase Auth Admin API to send the invite, then creates the
-    staff_profiles row so the account has a role/residence as soon as they
-    accept."""
-    email: str
-    full_name: str
+    """Super admin invites a staff member / residence admin by email.
+    Backend calls Supabase Auth Admin API to send the invite, then creates
+    the staff_profiles row so the account has a role/residence as soon as
+    they accept.
+
+    Décision produit : UN host par résidence, le host ne peut PAS ajouter
+    de staff/équipe. Ce endpoint est donc réservé au ``super_admin`` (le
+    host, rôle ``admin``, obtient 403). Le ``residence_id`` cible est passé
+    dans le payload (un super admin n'est rattaché à aucune résidence).
+
+    Rôle plafonné à ``admin``/``staff`` : personne ne peut créer un
+    ``super_admin`` par ce endpoint — seule une création directe en base le
+    permet.
+    """
+    email: EmailStr = Field(..., max_length=255)
+    full_name: str = Field(..., min_length=1, max_length=255)
     role: StaffRole = StaffRole.STAFF
+    residence_id: uuid.UUID | None = Field(
+        default=None,
+        description="Résidence cible — obligatoire (super admin sans residence_id).",
+    )
+
+    @field_validator("role")
+    @classmethod
+    def _role_cannot_be_super_admin(cls, role: StaffRole) -> StaffRole:
+        if role == StaffRole.SUPER_ADMIN:
+            raise ValueError("super_admin can only be assigned by the super admin panel — not via staff invite")
+        return role

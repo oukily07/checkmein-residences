@@ -45,7 +45,16 @@ def delete_identity_image(bucket: str, path: str) -> None:
 def upload_signature_image(residence_id: uuid.UUID, checkin_id: uuid.UUID, image_base64: str) -> str:
     # signature pad exports a data URL like "data:image/png;base64,...."
     _, _, b64data = image_base64.partition(",")
-    data = base64.b64decode(b64data or image_base64)
+    b64 = b64data or image_base64
+    # base64.b64decode lève binascii.Error/ValueError sur une entrée invalide
+    # → un 500 sans garde. On convertit en ValueError explicite : l'endpoint
+    # la traduit en 400 (payload client malformé, pas une erreur serveur).
+    try:
+        data = base64.b64decode(b64, validate=False)
+    except (base64.binascii.Error, ValueError) as e:
+        raise ValueError("Signature image is not valid base64") from e
+    if not data:
+        raise ValueError("Signature image is empty")
     path = f"{residence_id}/{checkin_id}/{uuid.uuid4()}.png"
     return _upload(settings.SUPABASE_BUCKET_SIGNATURES, path, data, "image/png")
 

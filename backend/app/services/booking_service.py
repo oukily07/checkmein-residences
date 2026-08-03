@@ -105,6 +105,26 @@ def _split_guest_name(full_name: str) -> tuple[str, str | None]:
     return (parts[0], parts[1]) if len(parts) > 1 else (parts[0], None)
 
 
+def _reconcile_stay_fields(checkin: "CheckIn", explicit: frozenset[str] = frozenset()) -> None:
+    """Rend stay_duration / checkin_date / checkout_date cohérents.
+
+    - Arrivée + départ présents → la durée est déduite des dates (sauf si
+      ``stay_duration`` a été fourni explicitement dans cette opération).
+    - Arrivée + durée présents sans départ → le départ est calculé (sauf si
+      ``checkout_date`` a été fourni explicitement).
+
+    ``explicit`` contient les champs que l'appelant a réellement fournis
+    (ex. les clés d'un payload ``exclude_unset``) : on ne dérive jamais par
+    dessus une valeur explicitement fournie — y compris un `None` qui efface.
+    """
+    if "stay_duration" not in explicit and checkin.checkin_date and checkin.checkout_date:
+        duration = (checkin.checkout_date - checkin.checkin_date).days
+        if duration > 0:
+            checkin.stay_duration = duration
+    if "checkout_date" not in explicit and checkin.checkin_date and checkin.stay_duration and not checkin.checkout_date:
+        checkin.checkout_date = checkin.checkin_date + timedelta(days=checkin.stay_duration)
+
+
 # ---- Utilitaires de vérification de conflit ----
 
 # Durée de la fenêtre glissante pour le conflit de réservation.
@@ -240,7 +260,12 @@ def create_booking(
         guest_phone=payload.guest_phone,
         guest_email=payload.guest_email,
         link_token=link_token,
+        stay_duration=payload.stay_duration,
+        checkin_date=payload.checkin_date,
+        checkout_date=payload.checkout_date,
     )
+    # Dates et durée peuvent se déduire l'une de l'autre quand un côté manque
+    _reconcile_stay_fields(checkin)
     db.add(checkin)
     db.flush()
 
@@ -356,14 +381,15 @@ def update_booking(
     db: Session,
     residence_id: uuid.UUID,
     booking_id: uuid.UUID,
-    *,
-    guest_phone: str | None = None,
-    guest_email: str | None = None,
-    guest_name: str | None = None,
-    access_code: str | None = None,
-    number_of_guests: int | None = None,
+    updates: dict,
 ) -> CheckIn:
-    """Modifier une réservation existante (avant complétion)."""
+    """Modifier une réservation existante (avant complétion).
+
+    ``updates`` provient de ``payload.model_dump(exclude_unset=True)`` :
+    seuls les champs réellement fournis sont appliqués. Les champs
+    effaçables (checkin_date, checkout_date, stay_duration) acceptent un
+    ``None`` explicite qui les efface ; les autres champs ignorent ``None``.
+    """
     checkin = db.query(CheckIn).filter(
         CheckIn.id == booking_id,
         CheckIn.residence_id == residence_id,
@@ -374,27 +400,30 @@ def update_booking(
     if checkin.status in (CheckInStatus.COMPLETED, CheckInStatus.CANCELLED):
         raise ValueError("Impossible de modifier une réservation terminée ou annulée")
 
-    # Mise à jour des champs
-    if guest_phone is not None:
-        checkin.guest_phone = guest_phone
+    # Champs "flat" appliqués au CheckIn (None non fourni → ignoré)
+    for field in ("guest_phone", "guest_email", "access_code", "number_of_guests"):
+        if field in updates and updates[field] is not None:
+            setattr(checkin, field, updates[field])
+
+    # Champs effaçables : une valeur None explicite efface le champ
+    for field in ("stay_duration", "checkin_date", "checkout_date"):
+        if field in updates:
+            setattr(checkin, field, updates[field])
+
+    # Champs reflétés aussi sur le Guest (prénom/nom, téléphone, email)
+    if {"guest_name", "guest_phone", "guest_email"} & updates.keys():
         guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
         if guest:
-            guest.phone = guest_phone
-    if guest_email is not None:
-        checkin.guest_email = guest_email
-        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
-        if guest:
-            guest.email = guest_email
-    if guest_name is not None:
-        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
-        if guest:
-            _first_name, _last_name = _split_guest_name(guest_name)
-            guest.first_name = _first_name
-            guest.last_name = _last_name
-    if access_code is not None:
-        checkin.access_code = access_code
-    if number_of_guests is not None:
-        checkin.number_of_guests = number_of_guests
+            if updates.get("guest_name") is not None:
+                _first_name, _last_name = _split_guest_name(updates["guest_name"])
+                guest.first_name = _first_name
+                guest.last_name = _last_name
+            if updates.get("guest_phone") is not None:
+                guest.phone = updates["guest_phone"]
+            if updates.get("guest_email") is not None:
+                guest.email = updates["guest_email"]
+
+    _reconcile_stay_fields(checkin, explicit=frozenset(updates.keys()))
 
     db.commit()
     db.refresh(checkin)

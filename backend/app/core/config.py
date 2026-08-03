@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     # traversent les frontières de processus (voir notification_service.py).
     REDIS_URL: str | None = None
 
+    # --- OCR (DocTR/torch) ---
+    # Plafond des threads CPU intra-opération torch pour une inference OCR.
+    # Par défaut torch lance 1 thread par cœur, ce qui sur-subscriptionne le
+    # CPU pour UNE petite inference (la détection + reconnaissance se battent
+    # pour les cœurs et ça ralentit). Cap à 4 : suffisant, sans contention.
+    OCR_TORCH_THREADS: int = 4
+
     # --- Booking link lifetime ---
     # Le lien de réservation expire après cette durée fixe depuis sa création.
     # Comme il n'y a pas de dates de séjour (horaires fixes par appartement),

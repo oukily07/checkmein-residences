@@ -171,11 +171,13 @@ class TestUpdateBooking:
         c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
         u = booking_service.update_booking(
             db_session, residence.id, c.id,
-            guest_phone="+33699999999",
-            guest_email="u@e.com",
-            guest_name="Updated",
-            access_code="0000#1111",
-            number_of_guests=3,
+            {
+                "guest_phone": "+33699999999",
+                "guest_email": "u@e.com",
+                "guest_name": "Updated",
+                "access_code": "0000#1111",
+                "number_of_guests": 3,
+            },
         )
         assert u.guest_phone == "+33699999999"
         assert u.guest_email == "u@e.com"
@@ -190,11 +192,66 @@ class TestUpdateBooking:
         c.status = CheckInStatus.COMPLETED
         db_session.flush()
         with pytest.raises(ValueError):
-            booking_service.update_booking(db_session, residence.id, c.id, guest_phone="+33600000000")
+            booking_service.update_booking(db_session, residence.id, c.id, {"guest_phone": "+33600000000"})
 
     def test_update_nonexistent_raises(self, db_session, residence):
         with pytest.raises(booking_service.BookingNotFoundError):
-            booking_service.update_booking(db_session, residence.id, uuid.uuid4(), guest_phone="+33600000000")
+            booking_service.update_booking(db_session, residence.id, uuid.uuid4(), {"guest_phone": "+33600000000"})
+
+
+class TestStayDates:
+    def test_create_persists_dates_and_derives_duration(self, db_session, residence, room):
+        """Les dates Arrivée/Départ sont persistées et la durée en est déduite."""
+        from datetime import date
+
+        c = booking_service.create_booking(
+            db_session, residence.id, None,
+            make_payload(room.id, checkin_date=date(2026, 8, 5), checkout_date=date(2026, 8, 8)),
+        )
+        assert c.checkin_date == date(2026, 8, 5)
+        assert c.checkout_date == date(2026, 8, 8)
+        assert c.stay_duration == 3
+
+    def test_create_derives_checkout_from_duration(self, db_session, residence, room):
+        """Arrivée + durée → le départ est calculé automatiquement."""
+        from datetime import date
+
+        c = booking_service.create_booking(
+            db_session, residence.id, None,
+            make_payload(room.id, checkin_date=date(2026, 8, 5), stay_duration=2),
+        )
+        assert c.checkout_date == date(2026, 8, 7)
+        assert c.stay_duration == 2
+
+    def test_update_recomputes_duration_on_new_dates(self, db_session, residence, room):
+        from datetime import date
+
+        c = booking_service.create_booking(
+            db_session, residence.id, None,
+            make_payload(room.id, checkin_date=date(2026, 8, 5), checkout_date=date(2026, 8, 8)),
+        )
+        assert c.stay_duration == 3
+        u = booking_service.update_booking(
+            db_session, residence.id, c.id,
+            {"checkout_date": date(2026, 8, 12)},
+        )
+        assert u.stay_duration == 7
+
+    def test_update_can_clear_stay_dates(self, db_session, residence, room):
+        """Un None explicite efface dates et durée (ex. réservation sans dates)."""
+        from datetime import date
+
+        c = booking_service.create_booking(
+            db_session, residence.id, None,
+            make_payload(room.id, checkin_date=date(2026, 8, 5), checkout_date=date(2026, 8, 8)),
+        )
+        u = booking_service.update_booking(
+            db_session, residence.id, c.id,
+            {"checkin_date": None, "checkout_date": None, "stay_duration": None},
+        )
+        assert u.checkin_date is None
+        assert u.checkout_date is None
+        assert u.stay_duration is None
 
 
 class TestCancelBooking:

@@ -47,7 +47,6 @@ export interface ResidenceSettings {
   name: string;
   logo_url: string | null;
   welcome_message: string | null;
-  reception_phone: string | null;
   whatsapp_number: string | null;
   emergency_contact: string | null;
 }
@@ -130,6 +129,9 @@ export interface Booking {
   created_by_staff_id: string | null;
   status: BookingStatus;
   number_of_guests: number;
+  stay_duration: number | null;
+  checkin_date: string | null;
+  checkout_date: string | null;
   access_code: string;
   guest_name: string | null;
   guest_phone: string;
@@ -149,6 +151,9 @@ export interface BookingListItem {
   guest_last_name: string | null;
   guest_phone: string;
   status: BookingStatus;
+  stay_duration: number | null;
+  checkin_date: string | null;
+  checkout_date: string | null;
   identity_verified: boolean;
   signed: boolean;
   access_code: string;
@@ -165,6 +170,9 @@ export interface BookingDetail {
   created_by_staff_id: string | null;
   status: BookingStatus;
   number_of_guests: number;
+  stay_duration: number | null;
+  checkin_date: string | null;
+  checkout_date: string | null;
   access_code: string;
   guest_phone: string;
   guest_email: string | null;
@@ -205,7 +213,18 @@ export interface BookingCreatePayload {
   guest_phone: string;
   guest_email: string;
   number_of_guests?: number;
+  stay_duration?: number;
+  checkin_date?: string;
+  checkout_date?: string;
 }
+
+// PATCH d'une réservation : les dates peuvent être explicitement effacées
+// (null), d'où un type dédié distinct de BookingCreatePayload. Omit d'abord
+// les dates du Partial, sinon l'intersection les rétrécit à string.
+export type BookingUpdatePayload = Omit<Partial<BookingCreatePayload>, "checkin_date" | "checkout_date"> & {
+  checkin_date?: string | null;
+  checkout_date?: string | null;
+};
 
 // --- Types existants conservés (nécessaires pour OCR/signature) ---
 export interface CheckIn {
@@ -345,7 +364,7 @@ export const api = {
   resolveBookingLink: (code: string, lang?: string) =>
     request<BookingPublicOut>(`/r/${code}/booking${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`),
 
-  uploadIdentity: async (checkinId: string, documentType: "passport" | "national_id", file: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string }, side?: string) => {
+  uploadIdentity: async (checkinId: string, documentType: "passport" | "national_id", file: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string }, side?: string, token?: string) => {
     const form = new FormData();
     form.append("document_type", documentType);
     form.append("file", file);
@@ -355,7 +374,8 @@ export const api = {
       form.append("capture_sharpness", quality.sharpness ?? "ok");
       form.append("capture_brightness", quality.brightness ?? "ok");
     }
-    const res = await fetch(`${API_URL}/checkins/public/${checkinId}/identity`, { method: "POST", body: form });
+    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    const res = await fetch(`${API_URL}/checkins/public/${checkinId}/identity${qs}`, { method: "POST", body: form });
     if (!res.ok) {
       const body = await res.text();
       throw new ApiError(res.status, body);
@@ -365,14 +385,15 @@ export const api = {
 
   confirmIdentity: (
     checkinId: string,
-    payload: { first_name: string; last_name: string; date_of_birth?: string; nationality?: string; gender?: string; document_number?: string; expiration_date?: string }
-  ) => request<IdentityConfirmResult>(`/checkins/public/${checkinId}/identity/confirm`, { method: "POST", body: JSON.stringify(payload) }),
+    payload: { first_name: string; last_name: string; date_of_birth?: string; nationality?: string; gender?: string; document_number?: string; expiration_date?: string },
+    token?: string
+  ) => request<IdentityConfirmResult>(`/checkins/public/${checkinId}/identity/confirm${token ? `?token=${encodeURIComponent(token)}` : ""}`, { method: "POST", body: JSON.stringify(payload) }),
 
   verifyField: (checkinId: string, payload: { field: string; user_input?: string; ocr_value?: string }) =>
     request<VerifyFieldResult>(`/checkins/public/${checkinId}/identity/verify-field`, { method: "POST", body: JSON.stringify(payload) }),
 
-  sign: (checkinId: string, payload: { image_base64: string; accepted_terms: boolean; accepted_privacy_policy: boolean }) =>
-    request<CheckIn>(`/checkins/public/${checkinId}/sign`, { method: "POST", body: JSON.stringify(payload) }),
+  sign: (checkinId: string, payload: { image_base64: string; accepted_terms: boolean; accepted_privacy_policy: boolean }, token?: string) =>
+    request<CheckIn>(`/checkins/public/${checkinId}/sign${token ? `?token=${encodeURIComponent(token)}` : ""}`, { method: "POST", body: JSON.stringify(payload) }),
 
   // ========== NOUVEAU FLUX : Réservations (host dashboard) ==========
 
@@ -397,7 +418,7 @@ export const api = {
   getBooking: (bookingId: string) =>
     request<BookingDetail>(`/reservations/${bookingId}`, {}, true),
 
-  updateBooking: (bookingId: string, payload: Partial<BookingCreatePayload>) =>
+  updateBooking: (bookingId: string, payload: BookingUpdatePayload) =>
     request<Booking>(`/reservations/${bookingId}`, { method: "PATCH", body: JSON.stringify(payload) }, true),
 
   resendBookingLink: (bookingId: string) =>
@@ -422,6 +443,15 @@ export const api = {
   deleteRoom: (roomId: string) => request<void>(`/rooms/${roomId}`, { method: "DELETE" }, true),
 
   searchRooms: (q: string) => request<RoomOccupant[]>(`/rooms/search?q=${encodeURIComponent(q)}`, {}, true),
+
+  // URL signée (1h) des images de la pièce d'identité d'un occupant,
+  // indexée par face : { front: {url, expires_in_seconds}, back?: {...} }
+  getIdentityDocumentUrl: (checkinId: string) =>
+    request<Record<string, { url: string; expires_in_seconds: number }>>(
+      `/checkins/${checkinId}/identity/document-url`,
+      {},
+      true,
+    ),
 
   // ========== Compte (paramètres résidence) ==========
 

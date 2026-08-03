@@ -42,5 +42,15 @@ async def upload_residence_logo(
     if len(image_bytes) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large — max 5 MB")
 
-    logo_url = storage_service.upload_residence_logo(residence_id, image_bytes, file.content_type)
+    # Magic bytes + dimensions — le bucket logos est PUBLIC : un SVG contenant
+    # du JavaScript servirait du XSS stocké à tous les visiteurs. On vérifie
+    # donc l'en-tête réelle, pas le content-type déclaré par le client.
+    from app.services.ocr_utils import validate_image_bytes
+
+    try:
+        fmt = validate_image_bytes(image_bytes)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    logo_url = storage_service.upload_residence_logo(residence_id, image_bytes, f"image/{'jpeg' if fmt == 'jpeg' else fmt}")
     return residence_service.update_settings(db, residence_id, ResidenceSettingsUpdate(logo_url=logo_url))

@@ -1,7 +1,7 @@
 # checkmein-residences — Claude Context
 
 ## Identity
-This is **checkmein-residences**, a platform for **autonomous access to furnished apartments** (Résidences Salamanca, Marrakech). 24 apartments, no physical reception desk.
+This is **checkmein-residences**, a platform for **autonomous access to furnished apartments** (Résidences Salamanca, Nador). 24 apartments, no physical reception desk.
 
 ## Pivots from checkmein-hotel (legacy)
 - Forked from a hotel check-in product — the `Hotel` → `Residence` rename is **complete** (0 `hotel` refs in app code)

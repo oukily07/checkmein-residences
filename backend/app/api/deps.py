@@ -29,7 +29,14 @@ def get_current_user(token: str | None = Depends(oauth2_scheme), db: Session = D
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token")
 
-    profile = db.query(StaffProfile).filter(StaffProfile.id == uuid.UUID(user_id), StaffProfile.is_active.is_(True)).first()
+    # ``sub`` vient du token — il peut être un string non-UUID forgé à la main.
+    # Un ValueError ici ferait un 500 ; on renvoie une 401 propre à la place.
+    try:
+        user_uuid = uuid.UUID(user_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token")
+
+    profile = db.query(StaffProfile).filter(StaffProfile.id == user_uuid, StaffProfile.is_active.is_(True)).first()
     if not profile:
         # Token is valid (Supabase Auth accepted the login) but no
         # staff_profiles row exists yet — happens if the signup trigger

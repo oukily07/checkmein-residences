@@ -31,19 +31,13 @@ def upgrade() -> None:
 
     # ------------------------------------------------------------------ #
     # Enums                                                              #
+    # Note: les types ENUM sont créés automatiquement par SQLAlchemy     #
+    # quand chaque table qui les utilise est créée (chaque enum n'est     #
+    # utilisé que par une seule table → pas de doublon CREATE TYPE).      #
     # ------------------------------------------------------------------ #
-    op.execute("CREATE TYPE staffrole AS ENUM ('super_admin', 'admin', 'staff')")
-    op.execute("CREATE TYPE checkinstatus AS ENUM ('pending', 'identity_verified', 'signed', 'completed', 'expired')")
-    op.execute("CREATE TYPE documenttype AS ENUM ('passport', 'national_id')")
-    op.execute("CREATE TYPE threadchannel AS ENUM ('whatsapp', 'sms', 'email')")
-    op.execute("CREATE TYPE threadstatus AS ENUM ('open', 'closed', 'blocked')")
-    op.execute("CREATE TYPE messagedirection AS ENUM ('inbound', 'outbound')")
-    op.execute("CREATE TYPE messagestatus AS ENUM ('pending', 'sent', 'delivered', 'read', 'failed')")
-    op.execute("CREATE TYPE messagetype AS ENUM ('text', 'image', 'video', 'document', 'audio', 'location', 'contact', 'template', 'interactive')")
-    op.execute("CREATE TYPE remindertype AS ENUM ('breakfast', 'lunch', 'dinner', 'checkout', 'gym')")
 
     # ------------------------------------------------------------------ #
-    # hotels                                                             #
+    # residences                                                          #
     # ------------------------------------------------------------------ #
     op.create_table(
         "residences",

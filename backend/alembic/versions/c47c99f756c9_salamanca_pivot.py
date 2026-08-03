@@ -90,13 +90,15 @@ def upgrade() -> None:
     op.add_column("check_ins", sa.Column("delivery_status", sa.String(50), nullable=True))
 
     # created_by_staff_id references users.id (formerly staff_profiles)
+    # NOTE: FK must reference "staff_profiles" here — the rename to "users"
+    # happens later in this same migration (PostgreSQL auto-updates the FK).
     op.add_column(
         "check_ins",
         sa.Column("created_by_staff_id", UUID(as_uuid=True), nullable=True),
     )
     op.create_foreign_key(
         "fk_check_ins_created_by_staff",
-        "check_ins", "users",
+        "check_ins", "staff_profiles",
         ["created_by_staff_id"], ["id"],
         ondelete="SET NULL",
     )

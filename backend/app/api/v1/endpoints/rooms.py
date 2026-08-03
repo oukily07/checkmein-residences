@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,19 @@ from app.schemas.guest import GuestOut
 from app.schemas.room import RoomCreate, RoomOccupantOut, RoomOut, RoomUpdate
 
 router = APIRouter()
+
+# Statuts d'une réservation "active" sur un appartement. Source unique pour
+# list_rooms ET search_rooms (ils étaient dupliqués et ont déjà divergé une fois).
+# Note : COMPLETED est inclus car le guest est encore sur place — le check-out
+# est implicite via la fenêtre de validité du lien, pas une date de sortie fixe.
+_ACTIVE_STATUSES = (
+    CheckInStatus.PENDING,
+    CheckInStatus.LINK_SENT,
+    CheckInStatus.LINK_OPENED,
+    CheckInStatus.IDENTITY_VERIFIED,
+    CheckInStatus.SIGNED,
+    CheckInStatus.COMPLETED,
+)
 
 
 @router.get("", response_model=list[RoomOut])
@@ -38,21 +52,12 @@ def list_rooms(
     rooms = query.order_by(Room.room_number).all()
 
     # Calcul de l'occupation : une réservation active dans la fenêtre de validité
-    # Note : COMPLETED est inclus car le guest est encore sur place (check-out
-    # implicite via la fenêtre de validité du lien, pas de date de sortie fixe).
-    ACTIVE_STATUSES = (
-        CheckInStatus.PENDING,
-        CheckInStatus.LINK_SENT,
-        CheckInStatus.LINK_OPENED,
-        CheckInStatus.IDENTITY_VERIFIED,
-        CheckInStatus.SIGNED,
-        CheckInStatus.COMPLETED,
-    )
+    # (check-out implicite via la fenêtre de validité du lien, pas de date de sortie).
     validity_window = timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS)
     cutoff = datetime.now(timezone.utc) - validity_window
     active_bookings = db.query(CheckIn).filter(
         CheckIn.residence_id == residence_id,
-        CheckIn.status.in_(ACTIVE_STATUSES),
+        CheckIn.status.in_(_ACTIVE_STATUSES),
         CheckIn.created_at >= cutoff,
     ).all()
     occupied_room_ids = {cb.room_id for cb in active_bookings}
@@ -71,8 +76,22 @@ def search_rooms(
     residence_id: uuid.UUID = Depends(get_current_residence_id),
     db: Session = Depends(get_db),
 ):
-    """Search rooms by number (partial match, e.g. "20" finds 201, 202, 203...)
-    and return each room's current occupant if they have an active check-in."""
+    """Recherche par numéro d'appartement (partiel, "20" trouve 201, 202, 203…)
+    OU par occupant (nom, prénom ou téléphone), et renvoie pour chaque
+    appartement l'occupant actuel (réservation active dans la fenêtre de
+    validité) et son statut.
+
+    Règle de disambiguation : si un appartement matche le numéro, on le traite
+    comme une recherche d'appartement — on ne matche pas les téléphones en
+    sous-chaîne (ça ferait remonter tous les logements dont un client a "20"
+    dans son numéro). Ce n'est que si AUCUN appartement ne matche qu'on
+    cherche un occupant (ex. "Dupont" ou "661223")."""
+    # Fenêtre de validité identique à list_rooms : une réservation COMPLETED
+    # ancienne sort de la fenêtre (l'appartement redevient libre) — les deux
+    # endpoints de la même résidence restent cohérents.
+    validity_window = timedelta(days=settings.RESERVATION_LINK_VALIDITY_DAYS)
+    cutoff = datetime.now(timezone.utc) - validity_window
+
     rooms = (
         db.query(Room)
         .filter(Room.residence_id == residence_id, Room.room_number.ilike(f"%{q}%"))
@@ -80,37 +99,86 @@ def search_rooms(
         .all()
     )
 
-    ACTIVE_STATUSES = (
-        CheckInStatus.PENDING,
-        CheckInStatus.LINK_SENT,
-        CheckInStatus.LINK_OPENED,
-        CheckInStatus.IDENTITY_VERIFIED,
-        CheckInStatus.SIGNED,
-        CheckInStatus.COMPLETED,
+    # Aucun appartement ne matche → chercher l'occupant par nom ou téléphone
+    # (ex. taper "Dupont" ou "661223" trouve son logement).
+    if not rooms:
+        guest_matches = (
+            db.query(Guest)
+            .filter(
+                Guest.residence_id == residence_id,
+                or_(
+                    Guest.first_name.ilike(f"%{q}%"),
+                    Guest.last_name.ilike(f"%{q}%"),
+                    Guest.phone.ilike(f"%{q}%"),
+                ),
+            )
+            .all()
+        )
+        if guest_matches:
+            guest_ids = [g.id for g in guest_matches]
+            matched_room_ids = {
+                c.room_id
+                for c in db.query(CheckIn)
+                .filter(
+                    CheckIn.residence_id == residence_id,
+                    CheckIn.guest_id.in_(guest_ids),
+                    CheckIn.status.in_(_ACTIVE_STATUSES),
+                    CheckIn.created_at >= cutoff,
+                )
+                .all()
+            }
+            if matched_room_ids:
+                rooms = (
+                    db.query(Room)
+                    .filter(Room.id.in_(matched_room_ids), Room.residence_id == residence_id)
+                    .order_by(Room.room_number)
+                    .all()
+                )
+
+    if not rooms:
+        return []
+
+    # Chargement groupé (anti N+1) : un seul CheckIn actif par appartement,
+    # puis Guests et documents d'identité en 2 requêtes.
+    checkins = (
+        db.query(CheckIn)
+        .filter(
+            CheckIn.room_id.in_([r.id for r in rooms]),
+            CheckIn.residence_id == residence_id,
+            CheckIn.status.in_(_ACTIVE_STATUSES),
+            CheckIn.created_at >= cutoff,
+        )
+        .order_by(CheckIn.created_at.desc())
+        .all()
     )
+    latest_by_room: dict[uuid.UUID, CheckIn] = {}
+    for c in checkins:
+        latest_by_room.setdefault(c.room_id, c)
+
+    checkin_ids = [c.id for c in latest_by_room.values()]
+    guest_map = {
+        g.id: g
+        for g in db.query(Guest).filter(Guest.id.in_([c.guest_id for c in latest_by_room.values()])).all()
+    }
+    doc_map = {
+        d.check_in_id: d
+        for d in db.query(IdentityDocument)
+        .filter(
+            IdentityDocument.check_in_id.in_(checkin_ids),
+            IdentityDocument.is_confirmed_by_guest.is_(True),
+        )
+        .all()
+    }
 
     result = []
     for room in rooms:
-        checkin = (
-            db.query(CheckIn)
-            .filter(CheckIn.room_id == room.id, CheckIn.residence_id == residence_id, CheckIn.status.in_(ACTIVE_STATUSES))
-            .order_by(CheckIn.created_at.desc())
-            .first()
-        )
-
+        checkin = latest_by_room.get(room.id)
         if not checkin:
             result.append(RoomOccupantOut(room=RoomOut.model_validate(room)))
             continue
 
-        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
-        doc = (
-            db.query(IdentityDocument)
-            .filter(
-                IdentityDocument.check_in_id == checkin.id,
-                IdentityDocument.is_confirmed_by_guest.is_(True),
-            )
-            .first()
-        )
+        guest = guest_map.get(checkin.guest_id)
+        doc = doc_map.get(checkin.id)
 
         result.append(
             RoomOccupantOut(
@@ -167,7 +235,10 @@ def create_room(
         return room
     except IntegrityError as e:
         db.rollback()
-        if "uq_room_per_residence" in str(e):
+        # Postgres nomme la contrainte ("uq_room_per_residence") ; SQLite
+        # n'en met pas le nom mais référence les colonnes ("UNIQUE constraint
+        # failed: rooms.residence_id, rooms.room_number"). On couvre les deux.
+        if "uq_room_per_residence" in str(e) or "rooms.room_number" in str(e):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Un appartement avec ce numéro de pièce existe déjà dans cette résidence",

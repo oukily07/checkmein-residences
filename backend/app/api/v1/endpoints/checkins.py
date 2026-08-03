@@ -1,6 +1,8 @@
+import asyncio
+import hmac
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_residence_id
@@ -35,6 +37,29 @@ def _get_checkin_or_404(db: Session, checkin_id: uuid.UUID) -> CheckIn:
     return checkin
 
 
+def _require_link_token(checkin: CheckIn, token: str | None) -> None:
+    """Portail de sécurité des endpoints publics de mutation du parcours guest.
+
+    Le ``checkin_id`` (UUID) transite dans l'URL du parcours client
+    (``/r/{link_token}/checkin/identity?checkin_id=...``) et est aussi présent
+    dans les réponses — il n'est PAS secret. Sans cette garde, un attaquant qui
+    obtient un UUID (devine, fuite de log, scraping du dashboard…) peut uploader
+    une pièce d'identité, confirmer ou signer à la place du vrai voyageur.
+
+    Le ``link_token`` (24 caractères URL-safe, généré par
+    ``booking_service._generate_link_token``) EST le secret du lien : il n'est
+    transmis que dans l'email/le QR reçu par le voyageur. Toute mutation exige
+    donc qu'il corresponde au token de la réservation. Comparaison à temps
+    constant (``hmac.compare_digest``) — pas d'énumération par timing.
+
+    404 (pas 403/401) : ne pas révéler qu'un ``checkin_id`` existe.
+    """
+    if not checkin.link_token or not token:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-in not found")
+    if not hmac.compare_digest(token, checkin.link_token):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-in not found")
+
+
 # ---- Guest-facing (public, resolved via link_token — no auth) ----
 
 @router.post("/public/{checkin_id}/identity", response_model=dict)
@@ -42,6 +67,7 @@ def _get_checkin_or_404(db: Session, checkin_id: uuid.UUID) -> CheckIn:
 async def public_upload_identity(
     request: Request,
     checkin_id: uuid.UUID,
+    token: str = Query(..., description="link_token de la réservation — le code du lien /r/{code}"),
     document_type: DocumentType = Form(...),
     file: UploadFile = File(...),
     side: str = Form("front"),
@@ -51,6 +77,7 @@ async def public_upload_identity(
     db: Session = Depends(get_db),
 ):
     checkin = _get_checkin_or_404(db, checkin_id)
+    _require_link_token(checkin, token)
 
     # Validate side parameter
     if side not in ("front", "back", "single"):
@@ -64,7 +91,25 @@ async def public_upload_identity(
     if len(image_bytes) > _MAX_IDENTITY_FILE_SIZE:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="File too large — max 10 MB")
 
-    ocr_result = ocr_service.extract_identity_fields(image_bytes, document_type=document_type.value)
+    # Magic bytes + dimensions (anti-SVG/anti-decompression-bomb) — le
+    # content-type déclaré par le client ne fait pas foi ; on lit l'en-tête
+    # réelle AVANT tout décodage pixel (cv2/doctr).
+    from app.services.ocr_utils import validate_image_bytes
+
+    try:
+        validate_image_bytes(image_bytes)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # OCR = inference torch synchrone (CPU-bound). Dans un endpoint ``async``
+    # un appel direct bloquerait TOUT l'event loop (les autres guests, les
+    # WebSockets du dashboard, les healthchecks) pendant les 3-6 s du scan.
+    # ``asyncio.to_thread`` le déporte dans un thread : l'event loop reste
+    # libre, la concurrence est gérée par uvicorn (pas de multi-workers, qui
+    # rechargerait le modèle torch dans chaque process — 2x RAM et 2x charge).
+    ocr_result = await asyncio.to_thread(
+        ocr_service.extract_identity_fields, image_bytes, document_type=document_type.value
+    )
 
     # Capture-quality data for blur-threshold calibration — logged server-side
     # and stored in parsed_fields._capture_quality for later analysis.
@@ -94,12 +139,21 @@ async def public_upload_identity(
 
 @router.post("/public/{checkin_id}/identity/confirm", response_model=IdentityConfirmOut)
 @limiter.limit(settings.RATE_LIMIT_CHECKIN_IDENTITY)
-def public_confirm_identity(request: Request, checkin_id: uuid.UUID, payload: IdentityConfirmInput, db: Session = Depends(get_db)):
+def public_confirm_identity(request: Request, checkin_id: uuid.UUID, payload: IdentityConfirmInput, token: str = Query(..., description="link_token de la réservation"), db: Session = Depends(get_db)):
     checkin = _get_checkin_or_404(db, checkin_id)
+    _require_link_token(checkin, token)
     try:
         checkin, mismatches = guest_flow_service.confirm_identity(db, checkin.residence_id, checkin_id, payload)
     except guest_flow_service.CheckInExpiredError as e:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(e))
+    except guest_flow_service.IdentityDocumentRequiredError as e:
+        # L'appartement exige un scan d'identité et aucune pièce n'a été
+        # scannée : on refuse — pas de vérification sans document.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except guest_flow_service.IdentityNameMismatchError as e:
+        # La carte scannée ne correspond pas au nom réservé par l'hôte :
+        # refus de la vérification, statut inchangé.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     return IdentityConfirmOut(
         **CheckInOut.model_validate(checkin).model_dump(),
         has_mismatch=bool(mismatches),
@@ -145,8 +199,9 @@ def public_verify_field(
 
 @router.post("/public/{checkin_id}/sign", response_model=CheckInOut)
 @limiter.limit(settings.RATE_LIMIT_CHECKIN_START)
-async def public_sign(request: Request, checkin_id: uuid.UUID, payload: SignatureInput, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+async def public_sign(request: Request, checkin_id: uuid.UUID, payload: SignatureInput, background_tasks: BackgroundTasks, token: str = Query(..., description="link_token de la réservation"), db: Session = Depends(get_db)):
     checkin = _get_checkin_or_404(db, checkin_id)
+    _require_link_token(checkin, token)
     try:
         return guest_flow_service.sign_and_complete(db, checkin.residence_id, checkin_id, payload, background_tasks=background_tasks)
     except guest_flow_service.CheckInExpiredError as e:
@@ -236,7 +291,15 @@ async def reception_ws(websocket: WebSocket, residence_id: uuid.UUID, token: str
         await websocket.close(code=4401, reason="Malformed token")
         return
 
-    profile = db.query(StaffProfile).filter(StaffProfile.id == uuid.UUID(user_id), StaffProfile.is_active.is_(True)).first()
+    # ``sub`` peut être un string non-UUID forgé → un uuid.UUID() lèverait
+    # ValueError et crasherait le handshake en 500 ; on clôt proprement.
+    try:
+        user_uuid = uuid.UUID(user_id)
+    except (ValueError, TypeError):
+        await websocket.close(code=4401, reason="Malformed token")
+        return
+
+    profile = db.query(StaffProfile).filter(StaffProfile.id == user_uuid, StaffProfile.is_active.is_(True)).first()
     if not profile or profile.residence_id != residence_id:
         await websocket.close(code=4403, reason="Not authorized for this residence")
         return

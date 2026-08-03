@@ -12,7 +12,10 @@ def invite_staff_member(db: Session, residence_id: uuid.UUID, payload: StaffInvi
     and pre-creates the staff_profiles row so the account has the right
     residence/role attached the moment they accept. Requires the service role
     key — this must only ever be called from an authenticated
-    admin-scoped endpoint, never exposed publicly."""
+    super-admin-scoped endpoint, never exposed publicly.
+
+    Décision produit : le host d'une résidence ne peut PAS inviter de
+    staff/équipe — seul le super admin du panneau dédié peut le faire."""
     admin = get_supabase_admin()
 
     result = admin.auth.admin.invite_user_by_email(

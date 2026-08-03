@@ -5,11 +5,14 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { api } from "@/lib/api";
+import { DashboardSidebarContext } from "@/lib/dashboard-nav";
 import { clsx } from "clsx";
 
 type NavItem = {
   label: string;
   href: string;
+  /** Vue interne de la page /dashboard (/?view=…) */
+  view?: string;
   adminOnly: boolean;
   superOnly?: boolean;
   icon: React.ReactNode;
@@ -17,8 +20,31 @@ type NavItem = {
 
 const NAV: NavItem[] = [
   {
+    label: "Nouveau client",
+    href: "/dashboard",
+    view: "nouveau-client",
+    adminOnly: false,
+    icon: (
+      <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+      </svg>
+    ),
+  },
+  {
     label: "Réservations",
     href: "/dashboard",
+    view: "reservations",
+    adminOnly: false,
+    icon: (
+      <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+    ),
+  },
+  {
+    label: "Appartements",
+    href: "/dashboard",
+    view: "appartements",
     adminOnly: false,
     icon: (
       <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
@@ -59,6 +85,7 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [role, setRole] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [activeView, setActiveView] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
   const isAdmin = role === "admin" || role === "super_admin";
   const isSuper = role === "super_admin";
@@ -84,6 +111,25 @@ export default function DashboardLayout({
     return true;
   });
 
+  const isActive = (item: NavItem) => {
+    // Élément lié à une vue interne de /dashboard → actif selon la vue courante
+    if (item.view) {
+      return pathname === "/dashboard" && activeView === item.view;
+    }
+    return pathname === item.href;
+  };
+
+  // Les vues internes de /dashboard vivent dans le query param ?view=.
+  // « Nouveau client » est la valeur par défaut → URL propre sans paramètre.
+  const navHref = (item: NavItem) =>
+    item.view && item.view !== "nouveau-client"
+      ? `${item.href}?view=${item.view}`
+      : item.href;
+
+  // La page /dashboard a son propre header (avec le sélecteur de résidence) ;
+  // on masque la barre mobile du layout sur cette route pour éviter la double barre.
+  const showLayoutMobileBar = pathname !== "/dashboard";
+
   return (
     <div className="min-h-screen bg-stone flex">
       {/* Mobile overlay */}
@@ -94,10 +140,10 @@ export default function DashboardLayout({
         />
       )}
 
-      {/* Sidebar — Ink dark with brass accent */}
+      {/* Sidebar — design clair CheckMeIn Résidences */}
       <aside
         className={clsx(
-          "fixed lg:static inset-y-0 left-0 z-30 w-64 bg-ink",
+          "fixed lg:static inset-y-0 left-0 z-30 w-64 bg-white border-r border-stone/60",
           "transform transition-all duration-300 ease-out",
           sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
           "flex flex-col"
@@ -111,44 +157,41 @@ export default function DashboardLayout({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
               </svg>
             </div>
-            <span className="text-linen font-display italic tracking-wide text-lg">CheckMeIn</span>
+            <span className="text-ink font-display italic tracking-wide text-base leading-snug">CheckMeIn Résidences</span>
           </div>
         </div>
 
         {/* Divider */}
-        <div className="mx-5 h-px bg-linen/[0.06]" />
+        <div className="mx-5 h-px bg-stone/60" />
 
         {/* Nav items */}
         <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto mt-2">
-          {visibleNav.map((item) => {
-            const isActive = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setSidebarOpen(false)}
-                className={clsx(
-                  "flex items-center gap-3 px-3 py-2.5 rounded-seal-sm text-sm font-medium",
-                  "transition-all duration-150",
-                  isActive
-                    ? "bg-brass/15 text-brass"
-                    : "text-linen/40 hover:text-linen hover:bg-linen/[0.06]"
-                )}
-              >
-                <span className={isActive ? "text-brass" : "text-linen/25"}>
-                  {item.icon}
-                </span>
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+          {visibleNav.map((item) => (
+            <Link
+              key={item.href + (item.view ?? "")}
+              href={navHref(item)}
+              onClick={() => setSidebarOpen(false)}
+              className={clsx(
+                "flex items-center gap-3 px-3 py-2.5 rounded-full text-sm font-medium",
+                "transition-all duration-150",
+                isActive(item)
+                  ? "bg-ink text-white"
+                  : "text-ink/50 hover:text-ink hover:bg-stone/60"
+              )}
+            >
+              <span className={isActive(item) ? "text-white/70" : "text-ink/25"}>
+                {item.icon}
+              </span>
+              <span>{item.label}</span>
+            </Link>
+          ))}
         </nav>
 
         {/* Sign out */}
-        <div className="p-3 border-t border-linen/5">
+        <div className="p-3 border-t border-stone/60">
           <button
             onClick={handleSignOut}
-            className="flex items-center gap-3 w-full px-3 py-2.5 rounded-seal-sm text-sm text-linen/30 hover:text-linen hover:bg-linen/[0.06] transition-all"
+            className="flex items-center gap-3 w-full px-3 py-2.5 rounded-full text-sm text-ink/40 hover:text-ink hover:bg-stone/60 transition-all"
           >
             <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
               <path
@@ -164,22 +207,24 @@ export default function DashboardLayout({
 
       {/* Main */}
       <div className="flex-1 flex flex-col min-h-screen" style={{ backgroundColor: "#F7F4EE" }}>
-        {/* Top bar (mobile) — simplified, main nav is in page */}
-        <div className="sticky top-0 z-10 lg:hidden bg-[#F7F4EE]/80 backdrop-blur-xl border-b border-stone/60">
-          <div className="flex items-center justify-between px-4 h-14">
-            <button
-              onClick={() => setSidebarOpen(true)}
-              className="w-9 h-9 rounded-full flex items-center justify-center text-ink/50 hover:text-ink hover:bg-stone/60 transition-all"
-              aria-label="Ouvrir le menu"
-            >
-              <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
-              </svg>
-            </button>
-            <span className="font-display italic text-ink tracking-wide">CheckMeIn</span>
-            <div className="w-9" />
+        {/* Top bar (mobile) — masquée sur /dashboard où la page a son propre header */}
+        {showLayoutMobileBar && (
+          <div className="sticky top-0 z-10 lg:hidden bg-[#F7F4EE]/80 backdrop-blur-xl border-b border-stone/60">
+            <div className="flex items-center justify-between px-4 h-14">
+              <button
+                onClick={() => setSidebarOpen(true)}
+                className="w-9 h-9 rounded-full flex items-center justify-center text-ink/50 hover:text-ink hover:bg-stone/60 transition-all"
+                aria-label="Ouvrir le menu"
+              >
+                <svg aria-hidden="true" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
+                </svg>
+              </button>
+              <span className="font-display italic text-base text-ink tracking-wide select-none">CheckMeIn Résidences</span>
+              <div className="w-9" />
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Content */}
         <main
@@ -188,7 +233,9 @@ export default function DashboardLayout({
             mounted && "animate-fade-in"
           )}
         >
-          {children}
+          <DashboardSidebarContext.Provider value={{ open: sidebarOpen, setOpen: setSidebarOpen, activeView, setActiveView }}>
+            {children}
+          </DashboardSidebarContext.Provider>
         </main>
       </div>
     </div>
