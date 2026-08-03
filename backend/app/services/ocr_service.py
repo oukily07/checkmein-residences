@@ -24,6 +24,8 @@ isn't installed yet; extraction just falls back to empty fields with a
 logged warning until it is.
 """
 
+from __future__ import annotations  # annotations paresseuses → aucun crash à l'import si numpy/cv2 absents
+
 import logging
 import re
 from datetime import date
