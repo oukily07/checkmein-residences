@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase";
 
 export default function LoginPage() {
@@ -10,6 +10,18 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [resetDone, setResetDone] = useState(false);
+
+  // Bandeau de confirmation après un changement de mot de passe
+  // (redirigé depuis /reset-password?reset=done).
+  useEffect(() => {
+    if (window.location.search.includes("reset=done")) {
+      setResetDone(true);
+      // Retire le paramètre sans recharger, pour ne pas re-afficher le
+      // bandeau après une erreur de connexion.
+      window.history.replaceState({}, "", "/login");
+    }
+  }, []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -93,6 +105,27 @@ export default function LoginPage() {
                   className="border border-stone/80 rounded-seal-sm px-4 py-3 bg-linen focus:border-ink/30 focus:ring-2 focus:ring-ink/10 transition-all"
                 />
               </label>
+
+              {resetDone && (
+                <div className="flex items-center gap-2.5 text-sm bg-emerald-50 rounded-seal-sm px-4 py-3 border border-emerald-200">
+                  <svg
+                    className="w-5 h-5 shrink-0 text-emerald-600"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                  </svg>
+                  <span className="text-emerald-800">
+                    Mot de passe mis à jour. Connecte-toi avec ton nouveau mot de passe.
+                  </span>
+                </div>
+              )}
 
               {error && (
                 <div className="flex items-center gap-2.5 text-clay-dark text-sm bg-clay-mist rounded-seal-sm px-4 py-3 border border-clay/20">
