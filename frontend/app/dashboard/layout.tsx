@@ -106,7 +106,12 @@ export default function DashboardLayout({
   }
 
   const visibleNav = NAV.filter((item) => {
-    if (item.superOnly) return isSuper;
+    // Super admin : seul l'écran Super Admin est utilisable (pas de residence_id).
+    // Les vues hôte (Nouveau client / Réservations / Appartements / Paramètres)
+    // appartiennent à l'admin d'une résidence — on les masque pour éviter une
+    // boucle de redirection /dashboard → /dashboard/super.
+    if (isSuper) return item.superOnly;
+    if (item.superOnly) return false;
     if (item.adminOnly) return isAdmin;
     return true;
   });

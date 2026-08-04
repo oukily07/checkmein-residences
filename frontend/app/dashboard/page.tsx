@@ -334,8 +334,17 @@ function DashboardHost() {
   }, [activeView, reportView]);
 
   useEffect(() => {
-    api.me().then((u) => setLiveResidenceId(u.residence_id)).catch(() => {});
-  }, []);
+    api.me().then((u) => {
+      // Un super admin n'a aucune résidence rattachée : le dashboard hôte
+      // (réservations/appartements) lui est inutilisable et afficherait
+      // « Aucun bâtiment trouvé ». On le redirige vers son écran de gestion.
+      if (u.role === "super_admin") {
+        router.replace("/dashboard/super");
+        return;
+      }
+      setLiveResidenceId(u.residence_id);
+    }).catch(() => {});
+  }, [router]);
 
   useEffect(() => {
     api.listApartments().then((rooms) => {
