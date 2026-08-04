@@ -23,6 +23,29 @@ class EmailError(Exception):
     """Erreur d'envoi d'email."""
 
 
+# Marqueurs de domaines de dev/hébergement d'essai. Un email de réservation
+# pointant vers l'un d'eux est classé SPAM par Gmail (le lien ne correspond
+# pas au domaine d'expéditeur) et le voyageur ne peut pas cliquer. Si
+# FRONTEND_URL n'est pas défini sur Railway, le défaut "localhost" tombe ici.
+_DEV_URL_MARKERS = ("localhost", "127.0.0.1", "0.0.0.0",
+                    ".vercel.app", ".railway.app", ".onrender.com")
+
+
+def _assert_prod_url(url: str) -> None:
+    """Refuse un lien de réservation vers un domaine de dev/interne.
+
+    Raises:
+        EmailError: si l'URL contient un marqueur de domaine de dev.
+    """
+    if any(m in url.lower() for m in _DEV_URL_MARKERS):
+        raise EmailError(
+            f"URL de réservation invalide (domaine de dev/interne) : {url!r}. "
+            "Définissez FRONTEND_URL (ex. https://www.yourhouseishere.com) "
+            "sur Railway — sinon l'email part avec un lien localhost et "
+            "atterrit en spam."
+        )
+
+
 # ---------------------------------------------------------------------------
 #  i18n des emails — mêmes langues que le parcours client (fr/en/es/de/ar)
 # ---------------------------------------------------------------------------
@@ -358,6 +381,11 @@ def send_booking_link_email(
     """
     if not settings.RESEND_API_KEY:
         raise EmailError("RESEND_API_KEY n'est pas configuré")
+
+    # Anti-spam : un lien vers localhost/dev/railway.app/vercel.app est soit
+    # inutile au voyageur, soit une cause directe de classement spam (le lien
+    # ne correspond pas au domaine d'expéditeur). À déclencher AVANT tout envoi.
+    _assert_prod_url(booking_url)
 
     greeting = _tr(lang, "greeting", name=guest_name) if guest_name else _tr(lang, "greeting_generic")
     residence_part = f" pour {residence_name}" if residence_name else ""

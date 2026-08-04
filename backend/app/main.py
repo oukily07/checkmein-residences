@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -70,6 +71,25 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 
+def _warn_if_frontend_url_bad() -> None:
+    """Alerte dès le démarrage si FRONTEND_URL est un domaine de dev/interne.
+
+    Un FRONTEND_URL oublié sur Railway (défaut localhost) ou pointé vers un
+    domaine d'hébergement d'essai (*.vercel.app, *.railway.app) produit des
+    emails de réservation au lien incohérent avec le domaine d'expéditeur →
+    classés spam par Gmail. On prévient fort, sans bloquer le démarrage.
+    """
+    bad_markers = ("localhost", "127.0.0.1", "0.0.0.0",
+                   ".vercel.app", ".railway.app", ".onrender.com")
+    if any(m in settings.FRONTEND_URL.lower() for m in bad_markers):
+        logging.warning(
+            "FRONTEND_URL pointe vers un domaine de dev (%s) : "
+            "les liens de réservation dans les emails seront classés spam. "
+            "Définissez FRONTEND_URL=https://www.votre-domaine.com sur Railway.",
+            settings.FRONTEND_URL,
+        )
+
+
 @app.on_event("startup")
 async def startup_services():
     """Pre-load the DocTR model so the first guest doesn't wait 10-30 s
@@ -84,6 +104,7 @@ async def startup_services():
 
     Also starts the Redis pub/sub listener for real-time reception
     notifications (no-op when REDIS_URL is not configured)."""
+    _warn_if_frontend_url_bad()
     asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
 
