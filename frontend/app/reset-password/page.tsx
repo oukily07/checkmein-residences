@@ -35,17 +35,56 @@ export default function ResetPasswordPage() {
       }
     });
 
-    // Filet de sécurité : si la session était déjà établie quand le
-    // listener s'est attaché (cas rares de double-traitement du hash),
-    // on vérifie aussi après un tick.
-    const t = setTimeout(async () => {
+    const finish = (ok: boolean) => {
       if (!mounted) return;
-      const { data } = await supabase.auth.getSession();
-      if (data.session) {
-        setReady(true);
-      }
+      setReady(ok);
       setChecked(true);
-    }, 800);
+    };
+
+    const establish = async () => {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const accessToken = hashParams.get("access_token");
+      const code = new URLSearchParams(window.location.search).get("code");
+
+      if (accessToken) {
+        // Flux implicite (#access_token dans le hash) : @supabase/ssr force
+        // flowType "pkce", donc supabase-js rejette ce hash et ne pose
+        // aucune session (AuthPKCEGrantCodeExchangeError). On l'établit
+        // nous-mêmes avec les mêmes jetons — le token de récupération est
+        // valide, seul le mode de détection casse.
+        const { data, error } = await supabase.auth.setSession({
+          access_token: accessToken,
+          refresh_token: hashParams.get("refresh_token") ?? "",
+        });
+        if (error) {
+          setError(error.message);
+          finish(false);
+        } else if (data.session) {
+          finish(true);
+        } else {
+          finish(false);
+        }
+        // Retire les jetons de l'URL.
+        window.history.replaceState({}, "", "/reset-password");
+        return;
+      }
+
+      if (code) {
+        // Flux PKCE (?code=) : supabase-js gère l'échange, on attend juste.
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) setError(error.message);
+        finish(!!data.session);
+        return;
+      }
+
+      // Ni token ni code : session déjà en place (accès direct à la page).
+      const { data } = await supabase.auth.getSession();
+      finish(!!data.session);
+    };
+
+    // Laisse d'abord supabase-js finir son initialisation (qui échoue sur le
+    // hash implicite et vide la session) avant d'établir la session nous-mêmes.
+    const t = setTimeout(establish, 600);
 
     return () => {
       mounted = false;
@@ -126,7 +165,7 @@ export default function ResetPasswordPage() {
             ) : !ready ? (
               <div className="text-center">
                 <p className="text-sm text-ink/70 mb-1">
-                  Lien invalide ou expiré.
+                  {error ?? "Lien invalide ou expiré."}
                 </p>
                 <p className="text-sm text-ink/50 mb-6">
                   Demande un nouveau lien de récupération, puis reviens ici.
