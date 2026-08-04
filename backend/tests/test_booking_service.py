@@ -30,7 +30,8 @@ from app.models.room import Room
 from app.models.residence import Residence
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.checkin import BookingCreateInput
-from app.services import booking_service
+from app.services import booking_service, messaging_service
+from app.services.messaging_service import ProviderError
 from app.core.config import settings
 
 
@@ -111,6 +112,47 @@ def mock_email():
     with patch("app.services.booking_service.email_service.send_booking_link_email") as m:
         m.return_value = {"message_id": "test-msg"}
         yield m
+
+
+@pytest.fixture
+def infobip_settings(monkeypatch):
+    """Configure Infobip comme si les variables Railway étaient posées."""
+    monkeypatch.setattr(settings, "INFOBIP_BASE_URL", "https://fake.api.infobip.com")
+    monkeypatch.setattr(settings, "INFOBIP_API_KEY", "fake-key")
+    monkeypatch.setattr(settings, "INFOBIP_SENDER_ID", "+212600000000")
+    monkeypatch.setattr(settings, "INFOBIP_BOOKING_TEMPLATE_NAME", "booking_welcome")
+
+
+class FakeWhatsAppProvider:
+    """Faux provider Infobip — aucune requête réseau.
+
+    Reproduit le comportement du vrai provider : si le template échoue,
+    il retombe sur un texte clair (``sent_fallback``) ; si le texte échoue
+    aussi, il lève ``ProviderError``.
+    """
+
+    def __init__(self, template_ok=True, text_ok=True):
+        self.template_ok = template_ok
+        self.text_ok = text_ok
+        self.template_calls = []
+        self.text_calls = []
+
+    def send_template_message(self, to_number, template_name, template_language, parameters, thread_id, fallback_text=None):
+        self.template_calls.append({
+            "to": to_number, "name": template_name, "lang": template_language,
+            "params": parameters, "fallback_text": fallback_text,
+        })
+        if not self.template_ok:
+            if not self.text_ok:
+                raise ProviderError("template and fallback text rejected")
+            return {"message_id": "wa-fallback", "status": "sent_fallback"}
+        return {"message_id": "wa-1", "status": "PENDING"}
+
+    def send_text_message(self, to_number, text, thread_id=None):
+        self.text_calls.append({"to": to_number, "text": text})
+        if self.text_ok:
+            return {"message_id": "wa-text", "status": "SENT"}
+        raise ProviderError("text rejected")
 
 
 def make_payload(room_id, **kw):
@@ -325,3 +367,71 @@ class TestConflict:
     def test_exclude_own_booking(self, db_session, residence, room):
         c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
         assert booking_service.has_conflicting_booking(db_session, residence.id, room.id, exclude_booking_id=c.id) is None
+
+
+class TestWhatsAppPrimary:
+    """Canal principal WhatsApp (Infobip), repli email (Resend).
+
+    Infobip configuré + faux provider (aucune requête réseau). Quand Infobip
+    n'est pas configuré (les autres tests), le repli email reste utilisé.
+    """
+
+    def test_whatsapp_primary_when_configured(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """WhatsApp configuré + template OK → lien envoyé par WhatsApp, email non appelé."""
+        fake = FakeWhatsAppProvider(template_ok=True)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.delivery_status == "whatsapp_sent"
+        assert c.sent_at is not None
+        mock_email.assert_not_called()
+        # Le template a reçu le lien de réservation ({{2}}) et le nom ({{1}})
+        call = fake.template_calls[0]
+        assert call["params"]["1"] == "Jean"
+        assert call["params"]["2"] == f"{settings.FRONTEND_URL}/r/{c.link_token}"
+
+    def test_whatsapp_failure_falls_back_to_email(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """WhatsApp configuré mais template + texte en échec → repli email."""
+        fake = FakeWhatsAppProvider(template_ok=False, text_ok=False)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.delivery_status == "email_sent"
+        mock_email.assert_called_once()
+
+    def test_whatsapp_template_fallback_uses_url(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """Template en échec mais texte fallback OK → WhatsApp quand même, avec l'URL."""
+        fake = FakeWhatsAppProvider(template_ok=False, text_ok=True)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.delivery_status == "whatsapp_sent"
+        mock_email.assert_not_called()
+        # Le texte de repli fourni au provider contient l'URL de réservation
+        assert f"/r/{c.link_token}" in fake.template_calls[0]["fallback_text"]
+
+    def test_resend_whatsapp_primary(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """Resend : WhatsApp d'abord → whatsapp_resent."""
+        fake = FakeWhatsAppProvider(template_ok=True)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        r = booking_service.resend_booking_link(db_session, residence.id, c.id)
+
+        assert r.status == CheckInStatus.LINK_SENT
+        assert r.delivery_status == "whatsapp_resent"
+        mock_email.assert_not_called()

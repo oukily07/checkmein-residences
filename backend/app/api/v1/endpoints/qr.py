@@ -1,8 +1,8 @@
 """Endpoint de résolution de lien de réservation.
 
 Dans le flux Salamanca (résidences meublées), le client reçoit un lien
-sécurisé par email (pas de QR code). Ce module gère la résolution de ce
-lien et le dévoilement conditionnel des données sensibles.
+sécurisé par WhatsApp (repli email), pas de QR code. Ce module gère la
+résolution de ce lien et le dévoilement conditionnel des données sensibles.
 """
 
 import uuid

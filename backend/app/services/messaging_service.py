@@ -92,6 +92,11 @@ class InfobipProvider(MessagingProvider):
     """Infobip WhatsApp Business API implementation."""
 
     def __init__(self):
+        if not settings.INFOBIP_BASE_URL or not settings.INFOBIP_API_KEY:
+            raise MessagingError(
+                "Infobip n'est pas configuré : définissez INFOBIP_BASE_URL et "
+                "INFOBIP_API_KEY sur Railway avant d'envoyer via WhatsApp."
+            )
         try:
             from infobip_api_client import ApiClient, Configuration
             from infobip_api_client.api import MessagesApi
@@ -186,6 +191,7 @@ class InfobipProvider(MessagingProvider):
         template_language: str,
         parameters: Optional[Dict[str, Any]],
         thread_id: uuid.UUID,
+        fallback_text: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send a WhatsApp template message via Infobip Messages API.
 
@@ -198,6 +204,10 @@ class InfobipProvider(MessagingProvider):
         Parameters are key-value pairs corresponding to placeholders in the
         approved template (e.g. ``{"1": "John", "2": "22:00"}`` for a template
         that has ``{{1}}`` and ``{{2}}`` in its body).
+
+        ``fallback_text``: si fourni, ce texte clair est envoyé à la place du
+        message générique quand l'envoi du template échoue — indispensable
+        pour un lien de réservation (le repli doit contenir l'URL).
         """
         from infobip_api_client.models import (  # noqa: PLC0415
             MessagesApiMessageDestination,
@@ -249,8 +259,8 @@ class InfobipProvider(MessagingProvider):
                 template_name, e.body if hasattr(e, "body") else e,
             )
             # Fallback: send as plain text so the guest still gets the info
-            fallback_text = self._compose_fallback_text(template_name, parameters)
-            text_msg = self.send_text_message(to_number, fallback_text, thread_id)
+            body_text = fallback_text if fallback_text is not None else self._compose_fallback_text(template_name, parameters)
+            text_msg = self.send_text_message(to_number, body_text, thread_id)
             return {"message_id": text_msg.get("message_id"), "status": "sent_fallback"}
 
     def parse_inbound_webhook(self, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -477,6 +487,10 @@ def _normalize_whatsapp_number(phone: str) -> str:
     if phone.startswith("+") and len(digits) >= 10:
         return phone
 
+    # International prefix "00" (Europe) → "+": "0033612345678" → "+33612345678"
+    if digits.startswith("00"):
+        return "+" + digits[2:]
+
     # Strip leading '0' (common in Morocco: 06XXXXXXXX, 05XXXXXXXX)
     if digits.startswith("0"):
         digits = digits[1:]
@@ -492,6 +506,90 @@ def _normalize_whatsapp_number(phone: str) -> str:
 
     # Fallback: assume Moroccan mobile and prepend +212
     return "+212" + digits
+
+
+def is_whatsapp_configured() -> bool:
+    """Vrai ssi l'infrastructure Infobip/WhatsApp est entièrement configurée.
+
+    Le canal WhatsApp est le principal : sans ces quatre variables, l'envoi
+    ne doit pas être tenté (repli email automatique).
+    """
+    return bool(
+        settings.INFOBIP_BASE_URL
+        and settings.INFOBIP_API_KEY
+        and settings.INFOBIP_SENDER_ID
+        and settings.INFOBIP_BOOKING_TEMPLATE_NAME
+    )
+
+
+def _booking_link_text(
+    guest_name: str,
+    booking_url: str,
+    residence_name: Optional[str] = None,
+) -> str:
+    """Texte du lien de réservation envoyé en repli si le template WhatsApp
+    n'est pas encore approuvé (Meta) ou tombe en erreur. Contient TOUJOURS
+    l'URL — jamais un message sans le lien."""
+    greeting = f"Bonjour {guest_name}" if guest_name else "Bonjour"
+    residence_part = f" de {residence_name}" if residence_name else ""
+    return (
+        f"{greeting}{residence_part}, voici votre lien de réservation : {booking_url}.\n"
+        "Cliquez pour accéder à votre appartement — le code d'accès vous sera "
+        "communiqué après vérification de votre identité."
+    )
+
+
+def send_booking_link_whatsapp(
+    to_phone: str,
+    guest_name: str,
+    booking_url: str,
+    residence_name: Optional[str] = None,
+    lang: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Envoie le lien de réservation par WhatsApp (canal principal).
+
+    Passe par le template Meta ``INFOBIP_BOOKING_TEMPLATE_NAME`` : un message
+    business-initiated vers un nouveau contact exige un template approuvé.
+    Si le template échoue (non approuvé, quota, …), le provider retombe sur
+    un texte clair qui contient l'URL (via ``fallback_text``).
+
+    Retourne la réponse du provider (``{"message_id", "status"}``). Lève
+    ``MessagingError`` si Infobip n'est pas configuré ou si aucun numéro n'est
+    fourni, ``ProviderError`` si l'envoi (template + texte) échoue.
+
+    NB : pas de DB ici — les réponses WhatsApp du client créent le thread via
+    ``process_inbound_webhook`` existant.
+    """
+    if not is_whatsapp_configured():
+        raise MessagingError(
+            "Infobip/WhatsApp n'est pas configuré (INFOBIP_BASE_URL, INFOBIP_API_KEY, "
+            "INFOBIP_SENDER_ID, INFOBIP_BOOKING_TEMPLATE_NAME requis)."
+        )
+
+    if not to_phone:
+        raise MessagingError("Guest has no phone number")
+
+    to_number = _normalize_whatsapp_number(to_phone)
+    # Paramètres du template Meta : {{1}} = nom du client, {{2}} = lien.
+    parameters = {"1": guest_name or "Cher voyageur", "2": booking_url}
+
+    provider = get_provider()
+    response = provider.send_template_message(
+        to_number,
+        settings.INFOBIP_BOOKING_TEMPLATE_NAME,  # type: ignore[arg-type] — garanti par is_whatsapp_configured()
+        lang or "fr",
+        parameters,
+        None,  # pas de thread pour un premier contact de réservation
+        fallback_text=_booking_link_text(guest_name, booking_url, residence_name),
+    )
+
+    if not response.get("message_id"):
+        raise ProviderError(
+            f"Infobip n'a retourné aucun message_id pour le lien de réservation "
+            f"(statut: {response.get('status')})"
+        )
+
+    return response
 
 
 def get_or_create_thread(

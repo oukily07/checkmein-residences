@@ -16,10 +16,10 @@ This is **checkmein-residences**, a platform for **autonomous access to furnishe
 | Guest | Traveler who receives booking link |
 | Admin | Manager who creates reservations (was "hotel_admin") |
 | Staff | Read-only role (was "reception_staff") |
-| link_token | Secure URL token sent via email (no QR codes) |
+| link_token | Secure URL token sent via WhatsApp (email fallback) — no QR codes |
 
 ## Architecture decisions
-- **Email is PRIMARY channel** (Resend), WhatsApp is secondary (Infobip)
+- **WhatsApp is PRIMARY channel** (Infobip), email is fallback (Resend)
 - **No stay dates** per reservation — fixed check-in/out times per apartment
 - **One identity document** per booking
 - **Access code hidden** until ID verification on client page

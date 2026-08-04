@@ -1,6 +1,8 @@
 """Email service using Resend for transactional email delivery.
 
-Used as PRIMARY channel for booking links and checkout reminders.
+FALLBACK (repli) channel : utilisé pour les liens de réservation et les
+rappels de check-out quand le canal principal WhatsApp/Infobip échoue ou
+n'est pas configuré (voir booking_service._send_booking_link).
 Environnement requis :
   RESEND_API_KEY=<re_xxxx>   # clé API Resend (https://resend.com)
   RESEND_FROM_EMAIL=noreply@votre-domaine.com  # expéditeur vérifié

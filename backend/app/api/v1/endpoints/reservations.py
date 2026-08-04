@@ -2,11 +2,12 @@
 
 Dans le contexte Salamanca (résidences meublées, horaires fixes, pas de
 dates de séjour par réservation), l'hôte crée une réservation depuis son
-dashboard — le système envoie un email via Resend (canal principal).
+dashboard — le système envoie le lien par WhatsApp (Infobip, canal
+principal), avec repli email (Resend).
 
 Mise à jour d'après les réponses client (reponses_client_salamanca.md) :
-- Email = canal principal (Resend), pas WhatsApp
-- guest_name + guest_email obligatoires
+- WhatsApp = canal principal (Infobip), repli email (Resend)
+- guest_name obligatoire ; guest_email optionnel (repli)
 - Pas de checkin_date/checkout_date/booking_reference dans le flux
 - Une seule pièce d'identité par réservation
 """
@@ -42,9 +43,10 @@ def create_reservation(
 ):
     """Crée une réservation déclenchée par l'hôte.
 
-    L'hôte sélectionne l'appartement, saisit le nom, l'email et le
-    téléphone du voyageur, colle le code TTLock — le système crée la
-    réservation et envoie automatiquement le lien par email (Resend).
+    L'hôte sélectionne l'appartement, saisit le nom, le téléphone (et
+    éventuellement l'email) du voyageur, colle le code TTLock — le système
+    crée la réservation et envoie automatiquement le lien par WhatsApp
+    (Infobip), avec repli email (Resend).
     """
     # Vérifier que la room existe et appartient à cet hôtel
     room = db.query(Room).filter(
@@ -125,7 +127,7 @@ def resend_booking_link(
     current_user: CurrentUser = Depends(require_role(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
 ):
-    """Renvoyer le lien par email au client."""
+    """Renvoyer le lien au client (WhatsApp en principal, repli email)."""
     try:
         checkin = booking_service.resend_booking_link(db, residence_id, booking_id)
     except booking_service.BookingNotFoundError as e:

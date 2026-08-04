@@ -1,14 +1,15 @@
 """Service de création et gestion des réservations (nouveau flux hôte).
 
 Dans le contexte résidence meublée Salamanca, c'est l'hôte qui crée la
-réservation depuis son dashboard (POST /reservations) — le guest ne fait que
-recevoir un lien par email (Resend, canal principal) et l'ouvrir.
+réservation depuis son dashboard (POST /reservations) — le guest reçoit un
+lien sécurisé par WHATSAPP (Infobip, canal principal) avec repli email
+(Resend), et l'ouvre.
 
 Ce service remplace l'ancien `start_checkin` déclenché par scan QR.
 
 RÉFÉRENCE CLIENT (réponses Salamanca) :
-- Canal principal = email via Resend (pas WhatsApp)
-- guest_name + guest_email obligatoires
+- Canal principal = WhatsApp via Infobip (repli automatique : email via Resend)
+- guest_name obligatoire ; guest_email optionnel (repli)
 - Pas de dates de séjour par réservation (horaires fixes par appartement)
 - Une seule pièce d'identité par réservation
 - Lien valide durée fixe depuis created_at (RESERVATION_LINK_VALIDITY_DAYS)
@@ -26,7 +27,7 @@ from app.core.config import settings
 from app.models.checkin import CheckIn, CheckInStatus
 from app.models.guest import Guest
 from app.schemas.checkin import BookingCreateInput
-from app.services import email_service
+from app.services import email_service, messaging_service
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,39 @@ def _send_email_with_retry(
                 )
                 raise  # Ré-émet la dernière exception
 
+
+def _send_whatsapp_with_retry(
+    send_fn: callable,
+    checkin_id: uuid.UUID,
+    max_retries: int = _EMAIL_RETRY_COUNT,
+) -> dict:
+    """Envoie WhatsApp avec tentatives de réessai (miroir de
+    ``_send_email_with_retry``) en cas d'échec transitoire d'Infobip.
+
+    Renvoie la réponse du provider (``{"message_id", "status"}``).
+
+    Raises:
+        Exception: Si toutes les tentatives échouent (→ repli email).
+    """
+    last_error = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            return send_fn()
+        except Exception as e:
+            last_error = e
+            if attempt < max_retries:
+                logger.warning(
+                    "WhatsApp send attempt %d/%d failed for checkin=%s: %s — retrying...",
+                    attempt, max_retries, checkin_id, e,
+                )
+                time.sleep(_EMAIL_RETRY_DELAY_SECONDS)
+            else:
+                logger.error(
+                    "WhatsApp send failed after %d attempts for checkin=%s: %s",
+                    max_retries, checkin_id, e,
+                )
+                raise  # Ré-émet la dernière exception
+
 # Statuts qui représentent une réservation "active" sur un appartement.
 # Une même room peut avoir plusieurs réservations COMPLETED dans le temps.
 _BOOKING_ACTIVE_STATUSES = (
@@ -96,7 +130,7 @@ class BookingLinkExpiredError(Exception):
 
 
 class BookingSendError(Exception):
-    """Échec de l'envoi de l'email (canal principal)."""
+    """Échec de l'envoi du lien (WhatsApp + repli email)."""
 
 
 def _split_guest_name(full_name: str) -> tuple[str, str | None]:
@@ -208,10 +242,10 @@ def create_booking(
     2. Crée ou réutilise le Guest
     3. Crée le CheckIn avec les infos fournies par l'hôte
     4. Génère un link_token unique pour le lien client
-    5. Envoie le lien par EMAIL via Resend (canal principal)
+    5. Envoie le lien par WHATSAPP via Infobip (canal principal), repli email
 
     Returns:
-        Le CheckIn créé (statut LINK_SENT ou PENDING selon l'envoi email).
+        Le CheckIn créé (statut LINK_SENT ou PENDING selon l'envoi).
     """
     # 1. Vérifier les conflits (fenêtre glissante, pas de dates)
     conflicting = has_conflicting_booking(
@@ -269,23 +303,18 @@ def create_booking(
     db.add(checkin)
     db.flush()
 
-    # 4. Envoyer le lien par EMAIL (canal principal — Resend) avec retry
+    # 4. Envoyer le lien — WhatsApp (Infobip) en principal, email (Resend) en repli
     try:
-        _send_email_with_retry(
-            lambda: _send_booking_link_email(db, checkin, guest),
-            checkin.id,
-            str(payload.room_id),
-        )
+        _send_booking_link(db, checkin, guest)
         checkin.status = CheckInStatus.LINK_SENT
         checkin.sent_at = datetime.now(timezone.utc)
-        checkin.delivery_status = "email_sent"
-    except Exception as email_err:
-        logger.warning(
-            "Email failed for checkin=%s room=%s: %s",
-            checkin.id, payload.room_id, email_err,
+    except Exception as send_err:
+        logger.error(
+            "Booking link send failed (WhatsApp + repli email) for checkin=%s room=%s: %s",
+            checkin.id, payload.room_id, send_err,
         )
         checkin.status = CheckInStatus.LINK_FAILED
-        checkin.delivery_status = "email_failed"
+        checkin.delivery_status = checkin.delivery_status or "email_failed"
 
     db.commit()
     db.refresh(checkin)
@@ -297,13 +326,12 @@ def _send_booking_link_email(
     checkin: CheckIn,
     guest: Guest,
 ) -> None:
-    """Envoie le lien de réservation par EMAIL via Resend (canal principal).
+    """Envoie le lien de réservation par EMAIL via Resend (REPLI automatique).
 
-    L'email est le canal choisi par le client (cf. réponses Salamanca §7).
-    Contient le lien sécurisé, le nom de l'appartement, et les infos de
-    base. Le code d'accès n'est PAS inclus dans l'email car le client
-    veut qu'il soit visible seulement après scan de la pièce d'identité
-    sur la page d'accueil (réponse Salamanca §5).
+    L'email est le repli : utilisé uniquement si l'envoi WhatsApp (Infobip,
+    canal principal) échoue ou si Infobip n'est pas configuré. Contient le
+    lien sécurisé. Le code d'accès n'est PAS inclus car il doit rester
+    visible seulement après vérification d'identité sur la page client.
     """
     email_to = checkin.guest_email or guest.email
     if not email_to:
@@ -327,6 +355,62 @@ def _send_booking_link_email(
     )
 
 
+def _send_booking_link(
+    db: Session,
+    checkin: CheckIn,
+    guest: Guest,
+    resent: bool = False,
+) -> None:
+    """Envoie le lien de réservation au client.
+
+    Canal principal : WhatsApp via Infobip. Repli : email via Resend.
+    Si WhatsApp échoue (ou si Infobip n'est pas configuré), on retombe sur
+    l'email pour que le client reçoive TOUJOURS son lien. Pose
+    ``checkin.delivery_status`` et lève seulement si LES DEUX canaux échouent.
+    """
+    booking_url = f"{settings.FRONTEND_URL}/r/{checkin.link_token}"
+    whatsapp_status = "whatsapp_resent" if resent else "whatsapp_sent"
+    email_status = "email_resent" if resent else "email_sent"
+
+    # 1. Canal principal : WhatsApp (Infobip)
+    if messaging_service.is_whatsapp_configured():
+        try:
+            _send_whatsapp_with_retry(
+                lambda: messaging_service.send_booking_link_whatsapp(
+                    to_phone=checkin.guest_phone or (guest.phone or ""),
+                    guest_name=guest.first_name or "Cher voyageur",
+                    booking_url=booking_url,
+                    residence_name=None,
+                    lang=checkin.language,
+                ),
+                checkin.id,
+            )
+            checkin.delivery_status = whatsapp_status
+            return
+        except messaging_service.MessagingError as e:
+            logger.warning(
+                "WhatsApp send failed for checkin=%s room=%s: %s — repli email",
+                checkin.id, checkin.room_id, e,
+            )
+    else:
+        logger.warning(
+            "Infobip/WhatsApp non configuré pour checkin=%s — repli email",
+            checkin.id,
+        )
+
+    # 2. Repli : email (Resend)
+    try:
+        _send_email_with_retry(
+            lambda: _send_booking_link_email(db, checkin, guest),
+            checkin.id,
+            str(checkin.room_id),
+        )
+        checkin.delivery_status = email_status
+    except Exception:
+        checkin.delivery_status = "email_failed"
+        raise
+
+
 # ---- Cycle de vie : renvoyer, modifier, annuler ----
 
 
@@ -335,9 +419,9 @@ def resend_booking_link(
     residence_id: uuid.UUID,
     booking_id: uuid.UUID,
 ) -> CheckIn:
-    """Renvoyer le lien de réservation par email (Resend).
+    """Renvoyer le lien de réservation (WhatsApp en principal, email en repli).
 
-    Utile si le client n'a pas reçu l'email (spam, mauvaise adresse, etc.).
+    Utile si le client n'a pas reçu le lien (WhatsApp/email perdu, etc.).
     """
     checkin = db.query(CheckIn).filter(
         CheckIn.id == booking_id,
@@ -356,21 +440,16 @@ def resend_booking_link(
     if not guest:
         raise BookingNotFoundError("Client introuvable")
 
-    # Ré-envoyer par email (avec retry)
+    # Ré-envoyer — WhatsApp (Infobip) en principal, email (Resend) en repli
     try:
-        _send_email_with_retry(
-            lambda: _send_booking_link_email(db, checkin, guest),
-            checkin.id,
-            str(checkin.room_id),
-        )
+        _send_booking_link(db, checkin, guest, resent=True)
         checkin.status = CheckInStatus.LINK_SENT
         checkin.sent_at = datetime.now(timezone.utc)
-        checkin.delivery_status = "email_resent"
     except Exception as e:
         checkin.status = CheckInStatus.LINK_FAILED
-        checkin.delivery_status = "email_failed"
+        checkin.delivery_status = checkin.delivery_status or "email_failed"
         db.commit()
-        raise BookingSendError(f"L'envoi par email a échoué : {e}") from e
+        raise BookingSendError(f"L'envoi du lien a échoué (WhatsApp + email) : {e}") from e
 
     db.commit()
     db.refresh(checkin)

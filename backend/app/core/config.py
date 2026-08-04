@@ -24,10 +24,17 @@ class Settings(BaseSettings):
 
     FRONTEND_URL: str = "http://localhost:3000"
 
-    # --- Infobip WhatsApp Messaging ---
+    # --- Infobip WhatsApp Messaging (CANAL PRINCIPAL) ---
+    # Canal d'envoi principal des liens de réservation (le client a choisi
+    # WhatsApp/Infobip plutôt que l'email). L'email (Resend) ne sert que de
+    # repli automatique si WhatsApp échoue ou si Infobip n'est pas configuré.
+    MESSAGING_PROVIDER: str = "infobip"
     INFOBIP_BASE_URL: str | None = None  # e.g. "https://xxxx.api.infobip.com"
     INFOBIP_API_KEY: str | None = None
     INFOBIP_SENDER_ID: str | None = None  # WhatsApp Business number (E.164 format)
+    # Template Meta approuvé dans Infobip, corps avec {{1}} = nom du client et
+    # {{2}} = lien de réservation. Si le template échoue, un texte contenant
+    # l'URL est envoyé à la place (jamais un message sans le lien).
     INFOBIP_BOOKING_TEMPLATE_NAME: str | None = None  # e.g. "booking_welcome"
     # Shared secret configured as a custom header on the Infobip webhook
     # subscription (Infobip has no HMAC body-signing for these webhooks —
@@ -37,10 +44,10 @@ class Settings(BaseSettings):
     # `X-Webhook-Secret: <this value>`.
     INFOBIP_WEBHOOK_SECRET: str | None = None
 
-    # --- Resend Email (CANAL PRINCIPAL) ---
-    # Canal d'envoi principal des liens de réservation (le client a choisi
-    # l'email via Resend plutôt que WhatsApp/Infobip).
-    # Obtenir une clé API sur https://resend.com
+    # --- Resend Email (REPLI) ---
+    # Canal de repli (fallback) : utilisé uniquement si l'envoi WhatsApp
+    # échoue ou si Infobip n'est pas configuré. Obtenir une clé sur
+    # https://resend.com
     RESEND_API_KEY: str | None = None
     # L'email expéditeur DOIT être vérifié dans le dashboard Resend.
     # En développement, utiliser une adresse vérifiée (par défaut

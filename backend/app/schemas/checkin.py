@@ -12,15 +12,18 @@ class BookingCreateInput(BaseModel):
 
     Dans le contexte Salamanca (résidences meublées, horaires fixes), il n'y a
     pas de dates de séjour par réservation — seulement des horaires de
-    check-in/check-out configurés par appartement. L'hôte fournit le nom et
-    l'email du voyageur (obligatoires) car l'email est le canal d'envoi
-    principal (Resend), pas WhatsApp.
+    check-in/check-out configurés par appartement. L'hôte fournit le nom et le
+    téléphone du voyageur (obligatoires) : WhatsApp (Infobip) est le canal
+    d'envoi principal du lien, l'email (Resend) est le repli optionnel.
     """
     room_id: uuid.UUID
     access_code: str = Field(..., min_length=1, max_length=50, description="Code TTLock collé par l'hôte")
-    guest_name: str = Field(..., min_length=1, max_length=255, description="Nom complet du voyageur (pour personnaliser l'email)")
-    guest_phone: str = Field(..., min_length=8, max_length=16, description="Numéro de téléphone du client")
-    guest_email: EmailStr = Field(..., description="Email du client — obligatoire, canal d'envoi du lien")
+    guest_name: str = Field(..., min_length=1, max_length=255, description="Nom complet du voyageur (pour personnaliser le message)")
+    guest_phone: str = Field(..., min_length=8, max_length=16, description="Numéro de téléphone du client (canal WhatsApp)")
+    guest_email: EmailStr | None = Field(
+        default=None,
+        description="Email du client — optionnel. WhatsApp (téléphone) est le canal principal d'envoi du lien, l'email sert de repli",
+    )
     number_of_guests: int = Field(default=1, ge=1, le=20)
     stay_duration: int | None = Field(default=None, ge=1, le=365, description="Durée du séjour en jours (pour rappels/check-out)")
     checkin_date: date | None = Field(default=None, description="Date d'arrivée (YYYY-MM-DD)")

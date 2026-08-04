@@ -90,6 +90,33 @@ def _warn_if_frontend_url_bad() -> None:
         )
 
 
+def _warn_if_whatsapp_not_configured() -> None:
+    """Alerte fort au démarrage si le canal PRINCIPAL (WhatsApp/Infobip)
+    n'est pas entièrement configuré.
+
+    Sans lui, les liens de réservation partent en repli email (Resend) —
+    fonctionnel, mais pas le canal que le client a choisi. On prévient sans
+    bloquer le démarrage.
+    """
+    missing = [
+        name for name, value in (
+            ("INFOBIP_BASE_URL", settings.INFOBIP_BASE_URL),
+            ("INFOBIP_API_KEY", settings.INFOBIP_API_KEY),
+            ("INFOBIP_SENDER_ID", settings.INFOBIP_SENDER_ID),
+            ("INFOBIP_BOOKING_TEMPLATE_NAME", settings.INFOBIP_BOOKING_TEMPLATE_NAME),
+        )
+        if not value
+    ]
+    if missing:
+        logging.error(
+            "Canal principal WhatsApp/Infobip incomplet — variables manquantes : %s. "
+            "Les liens de réservation partiront en repli email (Resend). Définissez-les "
+            "sur Railway : INFOBIP_BASE_URL, INFOBIP_API_KEY, INFOBIP_SENDER_ID, "
+            "INFOBIP_BOOKING_TEMPLATE_NAME.",
+            ", ".join(missing),
+        )
+
+
 @app.on_event("startup")
 async def startup_services():
     """Pre-load the DocTR model so the first guest doesn't wait 10-30 s
@@ -105,6 +132,7 @@ async def startup_services():
     Also starts the Redis pub/sub listener for real-time reception
     notifications (no-op when REDIS_URL is not configured)."""
     _warn_if_frontend_url_bad()
+    _warn_if_whatsapp_not_configured()
     asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
 
