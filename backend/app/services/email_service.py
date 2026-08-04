@@ -447,6 +447,17 @@ def send_checkout_reminder_email(
 
 def _send_via_resend(to_email: str, subject: str, html: str) -> dict:
     """Envoie un email via l'API Resend."""
+    # Anti-échec-obscur / anti-spam : les domaines placeholder par défaut
+    # (salamanca-habitat.com = ancien défaut non vérifié, votre-domaine.com =
+    # exemple du docstring) font échouer Resend silencieusement ou partent d'un
+    # mauvais domaine. Refuser AVANT l'envoi, avec un message d'action clair.
+    _from_domain = settings.RESEND_FROM_EMAIL.rsplit("@", 1)[-1].lower()
+    if _from_domain in ("salamanca-habitat.com", "votre-domaine.com"):
+        raise EmailError(
+            f"RESEND_FROM_EMAIL pointe vers un domaine non vérifié "
+            f"({settings.RESEND_FROM_EMAIL}). Définissez "
+            "RESEND_FROM_EMAIL=noreply@yourhouseishere.com sur Railway."
+        )
     try:
         import resend  # noqa: PLC0415
 
