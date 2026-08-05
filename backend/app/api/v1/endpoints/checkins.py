@@ -154,6 +154,11 @@ def public_confirm_identity(request: Request, checkin_id: uuid.UUID, payload: Id
         # La carte scannée ne correspond pas au nom réservé par l'hôte :
         # refus de la vérification, statut inchangé.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        # Statut déjà vérifié/complété (double-clic « Confirmer », retry du
+        # frontend) — le service lève ValueError sur la garde de statut.
+        # Sans ce catch, ce serait un 500 ; on renvoie un 400 propre.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return IdentityConfirmOut(
         **CheckInOut.model_validate(checkin).model_dump(),
         has_mismatch=bool(mismatches),

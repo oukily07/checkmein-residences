@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     # --- Rate limiting (public, unauthenticated guest endpoints) ---
     RATE_LIMIT_CHECKIN_START: str = "5/minute"
     RATE_LIMIT_CHECKIN_IDENTITY: str = "10/minute"
+    # IP client réelle pour les rate limits : slowapi key sur request.client.host,
+    # or derrière le proxy de Railway (edge) TOUS les clients partagent la même IP
+    # → un bucket global partagé (un guest agressif 429 tous les autres, et le
+    # plafond par IP ne protège plus rien). Railway écrase X-Forwarded-For à chaque
+    # saut (le client ne peut pas forger la valeur), donc le premier élément EST
+    # l'IP réelle. Définir TRUST_PROXY_FOR_RATE_LIMIT=true uniquement sur Railway ;
+    # en dev local (pas de proxy), laisser à false → on garde le peer TCP.
+    TRUST_PROXY_FOR_RATE_LIMIT: bool = False
 
     # --- Real-time notifications (Redis pub/sub) ---
     # Vide / absent → notifications en mémoire (mono-process). Définir une

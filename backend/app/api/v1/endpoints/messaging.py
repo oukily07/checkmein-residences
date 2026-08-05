@@ -290,9 +290,12 @@ async def infobip_inbound_webhook(
         messages = messaging_service.process_inbound_webhook(db, payload)
         return {"received": len(messages)}
     except Exception as e:
-        # Log but don't fail — Infobip will retry
-        logger.error("Inbound webhook error: %s", e)
-        return {"received": 0, "error": str(e)}
+        # IMPORTANT : on RE-LÈVE (→ HTTP 500) pour que Infobip RENVOIE le
+        # webhook. Retourner 200 ici (« received: 0 ») serait pris par Infobip
+        # comme un succès → le message WhatsApp entrant du client serait
+        # définitivement perdu sans jamais apparaître dans le dashboard hôte.
+        logger.error("Inbound webhook processing failed (returning 500 for Infobip retry): %s", e, exc_info=True)
+        raise
 
 
 @router.post("/webhooks/infobip/delivery")
@@ -313,6 +316,7 @@ async def infobip_delivery_webhook(
         updated = messaging_service.process_delivery_report(db, payload)
         return {"updated": updated}
     except Exception as e:
-        import logging
-        logger.error("Delivery webhook error: %s", e)
-        return {"updated": 0, "error": str(e)}
+        # Idem inbound : 200 = succès pour Infobip → report de livraison perdu
+        # (statut affiché au hôte resté « pending »). 500 → Infobip renvoie.
+        logger.error("Delivery webhook processing failed (returning 500 for Infobip retry): %s", e, exc_info=True)
+        raise

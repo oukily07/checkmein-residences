@@ -273,13 +273,17 @@ def create_booking(
         db.add(guest)
         db.flush()
     else:
-        # Mettre à jour les infos si fournies
-        if payload.guest_email and not guest.email:
-            guest.email = payload.guest_email
-        if payload.guest_name and not guest.first_name:
+        # Guest réutilisé par téléphone : la réservation fait autorité sur
+        # l'identité actuelle du client. Sans cette synchro, un hôte qui
+        # rebooke un téléphone existant pour UNE AUTRE personne verrait le
+        # message WhatsApp et le portail d'identité (nom réservé) utiliser
+        # le nom périmé du premier booking → blocage à tort à l'étape 409.
+        if payload.guest_name:
             _first_name, _last_name = _split_guest_name(payload.guest_name)
             guest.first_name = _first_name
             guest.last_name = _last_name
+        if payload.guest_email:
+            guest.email = payload.guest_email
 
     # 3. Créer le CheckIn (réservation)
     link_token = _generate_link_token()

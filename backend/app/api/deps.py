@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import JWTError, decode_supabase_token
 from app.db.session import get_db
+from app.models.residence import Residence
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.auth import CurrentUser
 
@@ -46,10 +47,18 @@ def get_current_user(token: str | None = Depends(oauth2_scheme), db: Session = D
     return CurrentUser(id=profile.id, email=email or "", role=profile.role, residence_id=profile.residence_id)
 
 
-def get_current_residence_id(current_user: CurrentUser = Depends(get_current_user)) -> uuid.UUID:
+def get_current_residence_id(current_user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)) -> uuid.UUID:
     """Every tenant-scoped endpoint depends on this instead of accepting
     residence_id from the request — closes the door on cross-tenant access via
-    a forged/edited client parameter."""
+    a forged/edited client parameter.
+
+    Vérifie aussi que la résidence est ACTIVE (``is_active``) : le toggle
+    service (`super_admin.py`) désactive une résidence pour non-paiement, et
+    tous les endpoints du dashboard doivent alors être coupés. Cette garde
+    était annoncée « côté check-in start » (endpoint supprimé) mais n'était
+    appliquée nulle part — sans elle, une résidence désactivée restait 100 %
+    opérationnelle pour son staff.
+    """
     if current_user.role == StaffRole.SUPER_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -57,6 +66,15 @@ def get_current_residence_id(current_user: CurrentUser = Depends(get_current_use
         )
     if not current_user.residence_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not attached to a residence")
+
+    residence = db.query(Residence).filter(Residence.id == current_user.residence_id).first()
+    if not residence:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Residence not found for this account")
+    if not residence.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cette résidence est temporairement suspendue — service indisponible",
+        )
     return current_user.residence_id
 
 
