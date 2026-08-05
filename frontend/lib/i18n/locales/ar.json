@@ -54,7 +54,7 @@
   "step_done_housekeeping": "طلب خدمة التنظيف",
   "step_done_room_service": "طلب خدمة الغرف",
   "step_done_residence_info": "عرض معلومات الإقامة",
-  "qr_invalid": "رمز QR هذا غير صالح أو غير نشط. يرجى الاتصال بمكتب الاستقبال.",
+  "qr_invalid": "هذا الحجز غير صالح أو لم يعد سارياً.",
   "language_select": "اللغة",
   "field_first_name": "الاسم الأول",
   "field_last_name": "اسم العائلة",

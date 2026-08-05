@@ -11,12 +11,16 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [resetDone, setResetDone] = useState(false);
+  const [accountCreated, setAccountCreated] = useState(false);
 
-  // Bandeau de confirmation après un changement de mot de passe
-  // (redirigé depuis /reset-password?reset=done).
+  // Bandeaux de confirmation après un changement de mot de passe
+  // (/reset-password?reset=done) ou une activation de compte
+  // (/accept-invite → /login?account=created).
   useEffect(() => {
-    if (window.location.search.includes("reset=done")) {
-      setResetDone(true);
+    const qs = window.location.search;
+    if (qs.includes("reset=done")) setResetDone(true);
+    if (qs.includes("account=created")) setAccountCreated(true);
+    if (qs.includes("reset=done") || qs.includes("account=created")) {
       // Retire le paramètre sans recharger, pour ne pas re-afficher le
       // bandeau après une erreur de connexion.
       window.history.replaceState({}, "", "/login");
@@ -123,6 +127,27 @@ export default function LoginPage() {
                   </svg>
                   <span className="text-emerald-800">
                     Mot de passe mis à jour. Connecte-toi avec ton nouveau mot de passe.
+                  </span>
+                </div>
+              )}
+
+              {accountCreated && (
+                <div className="flex items-center gap-2.5 text-sm bg-emerald-50 rounded-seal-sm px-4 py-3 border border-emerald-200">
+                  <svg
+                    className="w-5 h-5 shrink-0 text-emerald-600"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                  </svg>
+                  <span className="text-emerald-800">
+                    Compte activé. Connecte-toi avec ton nouveau mot de passe.
                   </span>
                 </div>
               )}

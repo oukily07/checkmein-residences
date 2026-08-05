@@ -22,8 +22,6 @@ from app.core.config import settings
 def _fetch_jwks() -> list[dict[str, Any]]:
     """Fetch the JWKS from Supabase's well-known endpoint."""
     url = f"{settings.SUPABASE_URL}/auth/v1/.well-known/jwks.json"
-    # Timeout court : un JWKS lent ne doit pas bloquer indéfiniment le premier
-    # appel d'authentification (et bloquer un worker derrière).
     with urlopen(url, timeout=5) as resp:
         body = json.loads(resp.read().decode())
     return body.get("keys", [])

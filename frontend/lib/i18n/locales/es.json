@@ -54,7 +54,7 @@
   "step_done_room_service": "Pedir servicio a la habitación",
   "step_done_residence_info": "Ver información de la residencia",
   "step_done_reception": "Contactar recepción",
-  "qr_invalid": "Este código QR no es válido o ya no está activo. Por favor, contacte con recepción.",
+  "qr_invalid": "Esta reserva no es válida o ya no está activa.",
   "language_select": "Idioma",
   "field_first_name": "Nombre",
   "field_last_name": "Apellidos",

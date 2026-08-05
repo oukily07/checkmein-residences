@@ -2,6 +2,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.supabase_client import get_supabase_admin
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.auth import StaffInviteRequest
@@ -20,7 +21,12 @@ def invite_staff_member(db: Session, residence_id: uuid.UUID, payload: StaffInvi
 
     result = admin.auth.admin.invite_user_by_email(
         payload.email,
-        {"data": {"full_name": payload.full_name}},
+        {
+            "data": {"full_name": payload.full_name},
+            # Le lien de l'email d'invitation doit atterrir sur la page
+            # d'acceptation (création du mot de passe), pas sur la racine du site.
+            "redirect_to": f"{settings.FRONTEND_URL}/accept-invite",
+        },
     )
     new_user_id = uuid.UUID(result.user.id)
 

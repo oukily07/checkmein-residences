@@ -69,7 +69,7 @@
   "step_done_room_service": "Service en chambre",
   "step_done_residence_info": "Infos de la résidence",
 
-  "qr_invalid": "Ce code QR n'est pas valide ou n'est plus actif. Veuillez contacter la réception.",
+  "qr_invalid": "Cette reservation n'est pas valide ou n'est plus active.",
   "language_select": "Langue",
 
   "field_first_name": "Prénom",

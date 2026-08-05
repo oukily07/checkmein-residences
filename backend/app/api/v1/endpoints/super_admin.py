@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_role
+from app.core.config import settings
 from app.core.supabase_client import get_supabase_admin
 from app.db.session import get_db
 from app.models.checkin import CheckIn
@@ -102,7 +103,10 @@ def create_residence(
     supabase = get_supabase_admin()
     result = supabase.auth.admin.invite_user_by_email(
         payload.admin_email,
-        {"data": {"full_name": payload.admin_full_name}},
+        {
+            "data": {"full_name": payload.admin_full_name},
+            "redirect_to": f"{settings.FRONTEND_URL}/accept-invite",
+        },
     )
     new_user_id = uuid.UUID(result.user.id)
 
@@ -216,9 +220,18 @@ def reset_residence_admin_password(
             )
             continue
 
-        # Generate a recovery link (email is sent by Supabase automatically)
+        # Generate a recovery link (email is sent by Supabase automatically).
+        # NOTE : la signature gotrue exige un dict (pas d'arguments type=/email=)
+        # et redirect_to est requis — sinon le lien retombe sur la racine du site
+        # et la page /reset-password n'est jamais atteinte.
         try:
-            supabase.auth.admin.generate_link(type="recovery", email=email)
+            supabase.auth.admin.generate_link(
+                {
+                    "type": "recovery",
+                    "email": email,
+                    "options": {"redirect_to": f"{settings.FRONTEND_URL}/reset-password"},
+                }
+            )
             results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=True))
         except Exception:
             results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=False))

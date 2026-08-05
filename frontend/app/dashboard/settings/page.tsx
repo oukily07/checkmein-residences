@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, ResidenceSettings } from "@/lib/api";
-import { Card, CardHeader, Button } from "@/components/ui";
 
 type FormState = Omit<ResidenceSettings, "id">;
 
@@ -22,14 +21,9 @@ interface SectionField {
   hint?: string;
 }
 
-const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }[] = [
+const SECTIONS: { title: string; fields: SectionField[] }[] = [
   {
     title: "Compte",
-    icon: (
-      <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
-      </svg>
-    ),
     fields: [
       { key: "name", label: "Nom de la résidence" },
       { key: "welcome_message", label: "Message de bienvenue", type: "textarea", placeholder: 'ex. "Bienvenue dans votre résidence !"' },
@@ -37,11 +31,6 @@ const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }
   },
   {
     title: "Contact",
-    icon: (
-      <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
-      </svg>
-    ),
     fields: [
       { key: "whatsapp_number", label: "WhatsApp (envoi automatique)", type: "phone", placeholder: "+212 6XX XX XX XX" },
       { key: "emergency_contact", label: "Contact d'urgence", type: "phone", placeholder: "+212 6XX XX XX XX" },
@@ -49,61 +38,15 @@ const SECTIONS: { title: string; icon: React.ReactNode; fields: SectionField[] }
   },
 ];
 
-function FormField({
-  field,
-  value,
-  onChange,
-}: {
-  field: SectionField;
-  value: string | null;
-  onChange: (key: keyof FormState, value: string) => void;
-}) {
+function SectionHeader({ title }: { title: string }) {
   return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-sm font-medium text-ink/70">{field.label}</span>
-      {field.type === "textarea" ? (
-        <textarea
-          value={value ?? ""}
-          placeholder={field.placeholder}
-          onChange={(e) => onChange(field.key, e.target.value)}
-          rows={2}
-          className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all resize-none"
-        />
-      ) : (
-        <input
-          type="text"
-          value={value ?? ""}
-          placeholder={field.placeholder}
-          onChange={(e) => onChange(field.key, e.target.value)}
-          className="w-full border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
-        />
-      )}
-    </label>
-  );
-}
-
-function SectionCard({
-  title,
-  icon,
-  fields,
-  values,
-  onChange,
-}: {
-  title: string;
-  icon: React.ReactNode;
-  fields: SectionField[];
-  values: FormState;
-  onChange: (key: keyof FormState, value: string) => void;
-}) {
-  return (
-    <Card>
-      <CardHeader icon={icon} title={title} />
-      <div className="flex flex-col gap-3.5">
-        {fields.map((field) => (
-          <FormField key={field.key} field={field} value={values[field.key]} onChange={onChange} />
-        ))}
-      </div>
-    </Card>
+    <div className="flex items-center gap-4 mb-8">
+      <h3 className="text-[11px] font-medium text-ink/40 uppercase tracking-[0.2em] whitespace-nowrap">
+        {title}
+      </h3>
+      <div className="h-px w-full bg-stone/50 flex-1"></div>
+      <div className="w-1 h-1 rounded-full bg-brass"></div>
+    </div>
   );
 }
 
@@ -112,8 +55,8 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api
@@ -132,12 +75,15 @@ export default function SettingsPage() {
     if (!file) return;
     setUploading(true);
     setStatus(null);
+    setSaveSuccess(false);
     try {
       const result = await api.uploadResidenceLogo(file);
       setForm((prev) => ({ ...prev, logo_url: result.logo_url }));
       setStatus("Logo téléchargé");
+      setSaveSuccess(true);
     } catch {
       setStatus("Échec du téléchargement du logo");
+      setSaveSuccess(false);
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -161,87 +107,113 @@ export default function SettingsPage() {
 
   if (loading) {
     return (
-      <div className="max-w-2xl animate-pulse flex flex-col gap-4">
-        <div className="h-7 bg-stone-dark/20 rounded-seal-sm w-24" />
-        <div className="h-4 bg-stone-dark/20 rounded-seal-sm w-64" />
-        {[...Array(2)].map((_, i) => (
-          <div key={i} className="h-36 bg-stone-dark/10 rounded-seal" />
-        ))}
+      <div className="max-w-2xl mx-auto py-12 space-y-12 animate-pulse">
+        <div className="border-b border-stone/50 pb-4">
+          <div className="h-8 w-48 bg-stone/20 rounded"></div>
+          <div className="h-4 w-72 bg-stone/20 rounded mt-2"></div>
+        </div>
+        <div className="bg-white border border-stone/50 rounded-lg p-12 h-24"></div>
+        <div className="bg-white border border-stone/50 rounded-lg p-12 h-48"></div>
       </div>
     );
   }
 
+  const isError = status?.toLowerCase().includes("échec") || status?.toLowerCase().includes("impossible");
+
   return (
-    <div className="max-w-2xl animate-reveal space-y-6">
+    <div className="max-w-2xl mx-auto py-12 space-y-12 animate-reveal">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl lg:text-3xl font-display italic text-ink tracking-tight">
+      <div className="border-b border-stone/50 pb-4">
+        <h1 className="font-display italic text-3xl text-ink tracking-tight">
           Paramètres
         </h1>
-        <p className="concierge-label mt-1">
+        <p className="text-xs text-ink/40 mt-1 uppercase tracking-wider">
           Informations générales de votre résidence et contacts.
         </p>
       </div>
 
       {/* Logo upload */}
-      <Card>
-        <div className="flex items-center gap-4">
+      <div className="bg-white border border-stone/50 rounded-lg p-10 md:p-12">
+        <SectionHeader title="Identité visuelle" />
+        <div className="flex items-center gap-8">
           {form.logo_url ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={form.logo_url} alt="Logo" className="h-16 w-16 rounded-seal-sm object-contain border border-stone/70 bg-linen" />
+            <img 
+              src={form.logo_url} 
+              alt="Logo" 
+              className="h-20 w-20 rounded-md object-contain border border-stone/50 bg-stone/5 p-1" 
+            />
           ) : (
-            <div className="h-16 w-16 rounded-seal-sm border-2 border-dashed border-stone-dark/30 flex items-center justify-center bg-stone">
-              <svg aria-hidden="true" className="w-6 h-6 text-ink/30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+            <div className="h-20 w-20 rounded-md border border-stone/50 flex items-center justify-center bg-stone/5">
+              <svg aria-hidden="true" className="w-6 h-6 text-ink/20" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.41a2.25 2.25 0 013.182 0l2.909 2.91m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
               </svg>
             </div>
           )}
           <div>
-            <Button
-              variant="secondary"
-              size="md"
+            <button
+              type="button"
               onClick={() => fileRef.current?.click()}
-              loading={uploading}
+              disabled={uploading}
+              className="px-5 py-2.5 rounded-md border border-stone/50 text-xs font-medium uppercase tracking-[0.15em] text-ink/60 hover:text-ink hover:bg-stone/10 transition-colors duration-300 disabled:opacity-40 active:translate-y-px"
             >
               {uploading ? "Téléchargement..." : "Changer le logo"}
-            </Button>
-            <p className="text-xs text-ink/40 mt-1">PNG ou JPG, max 5 Mo</p>
+            </button>
+            <p className="text-xs text-ink/40 mt-2">PNG ou JPG, max 5 Mo</p>
             <input ref={fileRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
           </div>
         </div>
-      </Card>
+      </div>
 
-      <form onSubmit={handleSave} className="flex flex-col gap-4">
+      <form onSubmit={handleSave} className="space-y-12">
         {SECTIONS.map((section) => (
-          <SectionCard
-            key={section.title}
-            title={section.title}
-            icon={section.icon}
-            fields={section.fields}
-            values={form}
-            onChange={update}
-          />
+          <div key={section.title} className="bg-white border border-stone/50 rounded-lg p-10 md:p-12">
+            <SectionHeader title={section.title} />
+            <div className="space-y-6">
+              {section.fields.map((field) => (
+                <label key={field.key} className="block">
+                  <span className="text-[11px] font-medium text-ink/50 uppercase tracking-wider">
+                    {field.label}
+                  </span>
+                  {field.type === "textarea" ? (
+                    <textarea
+                      value={form[field.key] ?? ""}
+                      placeholder={field.placeholder}
+                      onChange={(e) => update(field.key, e.target.value)}
+                      rows={2}
+                      className="mt-1 w-full px-4 py-2.5 text-sm bg-transparent border border-stone/50 rounded-md transition-colors duration-300 focus:outline-none focus:border-ink/80 focus:ring-0 resize-none placeholder:text-ink/20"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={form[field.key] ?? ""}
+                      placeholder={field.placeholder}
+                      onChange={(e) => update(field.key, e.target.value)}
+                      className="mt-1 w-full px-4 py-2.5 text-sm bg-transparent border border-stone/50 rounded-md transition-colors duration-300 focus:outline-none focus:border-ink/80 focus:ring-0 placeholder:text-ink/20"
+                    />
+                  )}
+                </label>
+              ))}
+            </div>
+          </div>
         ))}
 
         {/* Save bar */}
-        <div className="sticky bottom-4 mt-2 rounded-seal bg-linen/80 backdrop-blur-xl border border-stone/70 shadow-elevated p-4 flex items-center justify-between">
-          <div>
+        <div className="sticky bottom-4 z-20 bg-white/90 backdrop-blur-md border border-stone/50 rounded-lg p-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
             {status && (
-              <span className={`text-sm font-medium ${saveSuccess ? "text-verde" : "text-ink/50"}`}>
-                {saveSuccess ? (
-                  <span className="flex items-center gap-1.5">
-                    <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    {status}
-                  </span>
-                ) : (
-                  status
-                )}
-              </span>
+              <div className={`flex items-center gap-1.5 text-xs uppercase tracking-wider ${saveSuccess ? "text-verde-dark" : isError ? "text-clay-dark" : "text-ink/50"}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${saveSuccess ? "bg-verde" : isError ? "bg-clay" : "bg-ink/30 animate-pulse"}`}></span>
+                {status}
+              </div>
             )}
           </div>
-          <Button type="submit">Enregistrer</Button>
+          <button
+            type="submit"
+            className="px-6 py-3 rounded-md bg-ink text-white text-xs font-medium uppercase tracking-[0.15em] hover:bg-ink-light transition-colors duration-300 active:translate-y-px"
+          >
+            Enregistrer
+          </button>
         </div>
       </form>
     </div>

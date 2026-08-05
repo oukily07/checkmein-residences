@@ -25,6 +25,13 @@ export default function SuperAdminPage() {
   const [createFullName, setCreateFullName] = useState("");
   const [creating, setCreating] = useState(false);
 
+  // Invitation d'un admin/staff sur une résidence EXISTANTE
+  const [invitingResidence, setInvitingResidence] = useState<SuperResidence | null>(null);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteFullName, setInviteFullName] = useState("");
+  const [inviteRole, setInviteRole] = useState<"admin" | "staff">("admin");
+  const [inviting, setInviting] = useState(false);
+
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -91,6 +98,29 @@ export default function SuperAdminPage() {
       setToast({ msg: "Échec de la création de la résidence", type: "error" });
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function handleInvite(e: React.FormEvent) {
+    e.preventDefault();
+    if (!invitingResidence || !inviteEmail.trim() || !inviteFullName.trim()) return;
+    setInviting(true);
+    try {
+      await api.inviteStaff({
+        email: inviteEmail.trim(),
+        full_name: inviteFullName.trim(),
+        role: inviteRole,
+        residence_id: invitingResidence.id,
+      });
+      setToast({ msg: `Invitation envoyée à ${inviteEmail.trim()} (${invitingResidence.name})`, type: "success" });
+      setInvitingResidence(null);
+      setInviteEmail("");
+      setInviteFullName("");
+      setInviteRole("admin");
+    } catch {
+      setToast({ msg: "Échec de l'envoi de l'invitation", type: "error" });
+    } finally {
+      setInviting(false);
     }
   }
 
@@ -206,6 +236,61 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {/* Invite admin/staff modal */}
+      {invitingResidence && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
+          <div className="bg-linen rounded-seal p-6 w-full max-w-md shadow-elevated border border-stone/70">
+            <div className="seal-ring w-10 h-10 mb-3">
+              <svg aria-hidden="true" className="w-5 h-5 text-brass/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
+              </svg>
+            </div>
+            <h2 className="text-lg font-semibold text-ink mb-1">Inviter à {invitingResidence.name}</h2>
+            <p className="text-xs text-ink/50 mb-4">
+              Un email d&apos;invitation sera envoyé — le lien mène à la page de création du mot de passe.
+            </p>
+            <form onSubmit={handleInvite} className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Email *</span>
+                <input
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="hote@residence.com"
+                  required
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Nom complet *</span>
+                <input
+                  value={inviteFullName}
+                  onChange={(e) => setInviteFullName(e.target.value)}
+                  placeholder="Ahmed Benali"
+                  required
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium text-ink/70">Rôle</span>
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as "admin" | "staff")}
+                  className="border border-stone-dark/40 rounded-seal-sm px-4 py-2.5 text-sm bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all"
+                >
+                  <option value="admin">Admin — gestion complète (host)</option>
+                  <option value="staff">Staff — lecture seule</option>
+                </select>
+              </label>
+              <div className="flex justify-end gap-2 mt-2">
+                <Button variant="secondary" onClick={() => setInvitingResidence(null)}>Annuler</Button>
+                <Button type="submit" loading={inviting}>Envoyer l&apos;invitation</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Password reset detail modal */}
       {resetResults && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/30 backdrop-blur-sm animate-fade-in">
@@ -286,7 +371,7 @@ export default function SuperAdminPage() {
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                   <Button
                     variant={r.is_active ? "danger" : "secondary"}
                     size="sm"
@@ -295,6 +380,13 @@ export default function SuperAdminPage() {
                     loading={togglingId === r.id}
                   >
                     {r.is_active ? "Désactiver" : "Activer"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setInvitingResidence(r)}
+                  >
+                    Inviter
                   </Button>
                   <Button
                     variant="secondary"

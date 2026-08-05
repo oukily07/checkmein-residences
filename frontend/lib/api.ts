@@ -483,4 +483,9 @@ export const api = {
 
   resetAdminPassword: (residenceId: string) =>
     request<ResetPasswordResult[]>(`/super/residences/${residenceId}/reset-password`, { method: "POST" }, true),
+
+  // Inviter un admin/staff sur une résidence EXISTANTE (super admin only) —
+  // envoie l'email Supabase dont le lien mène à /accept-invite.
+  inviteStaff: (payload: { email: string; full_name: string; role: "admin" | "staff"; residence_id: string }) =>
+    request<CurrentUser>(`/auth/staff/invite`, { method: "POST", body: JSON.stringify(payload) }, true),
 };

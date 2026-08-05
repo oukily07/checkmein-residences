@@ -54,7 +54,7 @@
   "step_done_housekeeping": "Reinigung anfordern",
   "step_done_room_service": "Zimmerservice bestellen",
   "step_done_residence_info": "Residenzinformationen",
-  "qr_invalid": "Dieser QR-Code ist ungültig oder nicht mehr aktiv. Bitte kontaktieren Sie die Rezeption.",
+  "qr_invalid": "Diese Reservierung ist ungültig oder nicht mehr aktiv.",
   "language_select": "Sprache",
   "field_first_name": "Vorname",
   "field_last_name": "Nachname",
