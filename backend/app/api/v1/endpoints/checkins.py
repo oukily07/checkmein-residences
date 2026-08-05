@@ -13,6 +13,7 @@ from app.db.session import get_db
 from app.models.checkin import CheckIn
 from app.models.guest import Guest
 from app.models.identity_document import DocumentType, IdentityDocument
+from app.models.residence import Residence
 from app.models.room import Room
 from app.models.staff_profile import StaffProfile
 from app.schemas.checkin import CheckInOut, IdentityConfirmInput, IdentityConfirmOut, ReceptionCheckInOut, SignatureInput, VerifyFieldInput, VerifyFieldOut
@@ -60,6 +61,24 @@ def _require_link_token(checkin: CheckIn, token: str | None) -> None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Check-in not found")
 
 
+def _require_residence_active(db: Session, residence_id: uuid.UUID) -> None:
+    """Coupe les MUTATIONS du parcours guest d'une résidence SUSPENDUE.
+
+    Le toggle de service (``super_admin.py``) désactive une résidence pour
+    non-paiement. Le staff est déjà bloqué côté dashboard (``deps.py``) ; ici
+    on bloque aussi upload identité / confirm / signature pour qu'une
+    résidence suspendue cesse d'accueillir de nouveaux arrivants. La
+    consultation (``resolve_booking_link``) reste active : le guest voit un
+    message de service indisponible au lieu d'une 404.
+    """
+    residence = db.query(Residence).filter(Residence.id == residence_id).first()
+    if residence and not residence.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Service temporairement indisponible pour cette résidence",
+        )
+
+
 # ---- Guest-facing (public, resolved via link_token — no auth) ----
 
 @router.post("/public/{checkin_id}/identity", response_model=dict)
@@ -78,6 +97,7 @@ async def public_upload_identity(
 ):
     checkin = _get_checkin_or_404(db, checkin_id)
     _require_link_token(checkin, token)
+    _require_residence_active(db, checkin.residence_id)
 
     # Validate side parameter
     if side not in ("front", "back", "single"):
@@ -142,6 +162,7 @@ async def public_upload_identity(
 def public_confirm_identity(request: Request, checkin_id: uuid.UUID, payload: IdentityConfirmInput, token: str = Query(..., description="link_token de la réservation"), db: Session = Depends(get_db)):
     checkin = _get_checkin_or_404(db, checkin_id)
     _require_link_token(checkin, token)
+    _require_residence_active(db, checkin.residence_id)
     try:
         checkin, mismatches = guest_flow_service.confirm_identity(db, checkin.residence_id, checkin_id, payload)
     except guest_flow_service.CheckInExpiredError as e:
@@ -207,6 +228,7 @@ def public_verify_field(
 async def public_sign(request: Request, checkin_id: uuid.UUID, payload: SignatureInput, background_tasks: BackgroundTasks, token: str = Query(..., description="link_token de la réservation"), db: Session = Depends(get_db)):
     checkin = _get_checkin_or_404(db, checkin_id)
     _require_link_token(checkin, token)
+    _require_residence_active(db, checkin.residence_id)
     try:
         return guest_flow_service.sign_and_complete(db, checkin.residence_id, checkin_id, payload, background_tasks=background_tasks)
     except guest_flow_service.CheckInExpiredError as e:

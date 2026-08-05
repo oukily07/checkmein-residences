@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.checkin import CheckIn, CheckInStatus
 from app.models.guest import Guest
+from app.models.room import Room
 from app.schemas.checkin import BookingCreateInput
 from app.services import email_service, messaging_service
 
@@ -247,6 +248,22 @@ def create_booking(
     Returns:
         Le CheckIn créé (statut LINK_SENT ou PENDING selon l'envoi).
     """
+    # 0. Verrou anti-course (TOCTOU) : on verrouille la ligne Room en écriture
+    #    (SELECT ... FOR UPDATE) AVANT la vérification de conflit. Deux POST
+    #    /reservations quasi simultanés pour le même appartement se sérialisent
+    #    ici : le second attend le commit du premier, puis la vérification de
+    #    conflit voit la réservation fraîchement créée → DuplicateBookingError
+    #    propre, au lieu d'une double réservation active sur le même logement.
+    #    SQLite (tests) ignore FOR UPDATE → aucun impact sur la suite.
+    room_row = (
+        db.query(Room)
+        .filter(Room.id == payload.room_id)
+        .with_for_update()
+        .first()
+    )
+    if room_row is None:
+        raise ValueError("Appartement introuvable")
+
     # 1. Vérifier les conflits (fenêtre glissante, pas de dates)
     conflicting = has_conflicting_booking(
         db, residence_id, payload.room_id,
