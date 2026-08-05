@@ -192,6 +192,7 @@ class InfobipProvider(MessagingProvider):
         parameters: Optional[Dict[str, Any]],
         thread_id: uuid.UUID,
         fallback_text: Optional[str] = None,
+        url_button: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Send a WhatsApp template message via Infobip Messages API.
 
@@ -208,6 +209,11 @@ class InfobipProvider(MessagingProvider):
         ``fallback_text``: si fourni, ce texte clair est envoyé à la place du
         message générique quand l'envoi du template échoue — indispensable
         pour un lien de réservation (le repli doit contenir l'URL).
+
+        ``url_button``: si fourni (``{"suffix": "/r/{token}"}``), ajoute un
+        bouton URL au template — l'URL de base enregistrée dans le template
+        Meta est complétée par ce suffixe dynamique. À utiliser pour les
+        templates à bouton URL (approbation Meta plus facile).
         """
         from infobip_api_client.models import (  # noqa: PLC0415
             MessagesApiMessageDestination,
@@ -217,8 +223,10 @@ class InfobipProvider(MessagingProvider):
             MessagesApiTemplate,
             MessagesApiTemplateMessage,
             MessagesApiTemplateMessageContent,
+            MessagesApiTemplateOpenUrlButton,
             MessagesApiTemplateTextBody,
             MessagesApiTemplateBodyType,
+            MessagesApiTemplateButtonType,
         )
         from infobip_api_client.exceptions import ApiException  # noqa: PLC0415
 
@@ -237,6 +245,16 @@ class InfobipProvider(MessagingProvider):
                     body.additional_properties[k] = v
 
         content = MessagesApiTemplateMessageContent(body=body)
+        # Bouton URL optionnel : l'URL de base est enregistrée dans le template
+        # Meta, on ne fournit que le suffixe dynamique (ex. ``/r/{token}``) qui
+        # est ajouté à la fin de l'URL définie dans le template approuvé.
+        if url_button and url_button.get("suffix"):
+            content.buttons = [
+                MessagesApiTemplateOpenUrlButton(
+                    type=MessagesApiTemplateButtonType.OPEN_URL,
+                    suffix=url_button["suffix"],
+                )
+            ]
 
         tmpl_msg = MessagesApiTemplateMessage(
             channel=MessagesApiOutboundTemplateChannel.WHATSAPP,
@@ -570,8 +588,26 @@ def send_booking_link_whatsapp(
         raise MessagingError("Guest has no phone number")
 
     to_number = _normalize_whatsapp_number(to_phone)
-    # Paramètres du template Meta : {{1}} = nom du client, {{2}} = lien.
-    parameters = {"1": guest_name or "Cher voyageur", "2": booking_url}
+
+    # Deux formes de template Meta :
+    #  - corps {{2}} = lien complet (INFOBIP_BOOKING_URL_BUTTON=False, défaut) ;
+    #  - bouton URL, suffixe dynamique /r/{token} (INFOBIP_BOOKING_URL_BUTTON=True,
+    #    forme recommandée par Meta pour les liens).
+    if settings.INFOBIP_BOOKING_URL_BUTTON:
+        parameters = {"1": guest_name or "Cher voyageur"}
+        # booking_url = FRONTEND_URL + "/r/{token}". Le suffixe du bouton est
+        # envoyé SANS slash initial : le template enregistre l'URL de base avec
+        # son propre « / » devant le placeholder (ex. ``https://site.com{{2}}``
+        # OU ``https://site.com/{{2}}`` — on garde la forme ``/{{2}}``). Le
+        # slash final de l'URL et le slash initial du chemin ne doivent pas se
+        # cumuler en ``//``.
+        base = settings.FRONTEND_URL.rstrip("/")
+        suffix = booking_url[len(base):] if booking_url.startswith(base) else booking_url
+        suffix = suffix.lstrip("/")
+        url_button = {"suffix": suffix}
+    else:
+        parameters = {"1": guest_name or "Cher voyageur", "2": booking_url}
+        url_button = None
 
     provider = get_provider()
     response = provider.send_template_message(
@@ -581,6 +617,7 @@ def send_booking_link_whatsapp(
         parameters,
         None,  # pas de thread pour un premier contact de réservation
         fallback_text=_booking_link_text(guest_name, booking_url, residence_name),
+        url_button=url_button,
     )
 
     if not response.get("message_id"):

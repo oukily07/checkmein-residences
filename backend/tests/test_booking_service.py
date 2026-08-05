@@ -137,10 +137,10 @@ class FakeWhatsAppProvider:
         self.template_calls = []
         self.text_calls = []
 
-    def send_template_message(self, to_number, template_name, template_language, parameters, thread_id, fallback_text=None):
+    def send_template_message(self, to_number, template_name, template_language, parameters, thread_id, fallback_text=None, url_button=None):
         self.template_calls.append({
             "to": to_number, "name": template_name, "lang": template_language,
-            "params": parameters, "fallback_text": fallback_text,
+            "params": parameters, "fallback_text": fallback_text, "url_button": url_button,
         })
         if not self.template_ok:
             if not self.text_ok:
@@ -435,3 +435,50 @@ class TestWhatsAppPrimary:
         assert r.status == CheckInStatus.LINK_SENT
         assert r.delivery_status == "whatsapp_resent"
         mock_email.assert_not_called()
+
+
+class TestWhatsAppUrlButton:
+    """Template à bouton URL (INFOBIP_BOOKING_URL_BUTTON=True).
+
+    Forme recommandée par Meta pour les liens : le corps ne contient que
+    {{1}} (nom), et le bouton URL reçoit le suffixe dynamique /r/{token}.
+    """
+
+    @pytest.fixture(autouse=True)
+    def url_button_flag(self, monkeypatch):
+        monkeypatch.setattr(settings, "INFOBIP_BOOKING_URL_BUTTON", True)
+
+    def test_url_button_suffix_and_body_only_name(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """Le template reçoit {{1}} (nom) + bouton suffixe /r/{token}, pas d'URL dans le corps."""
+        fake = FakeWhatsAppProvider(template_ok=True)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.delivery_status == "whatsapp_sent"
+        mock_email.assert_not_called()
+
+        call = fake.template_calls[0]
+        # Corps : uniquement le nom ({{1}}) — plus de lien dans le corps.
+        assert call["params"] == {"1": "Jean"}
+        # Bouton URL : suffixe dynamique = "r/{token}" SANS slash initial
+        # (le template enregistre déjà le « / » dans l'URL du bouton).
+        assert call["url_button"] == {"suffix": f"r/{c.link_token}"}
+        # Le texte de repli (si template en échec) contient TOUJOURS l'URL complète.
+        assert f"{settings.FRONTEND_URL}/r/{c.link_token}" in call["fallback_text"]
+
+    def test_url_button_fallback_still_contains_url(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """Template bouton en échec → repli email ; le texte de repli garde l'URL."""
+        fake = FakeWhatsAppProvider(template_ok=False, text_ok=False)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+
+        assert c.status == CheckInStatus.LINK_SENT
+        assert c.delivery_status == "email_sent"
+        mock_email.assert_called_once()

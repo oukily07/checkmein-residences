@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # {{2}} = lien de réservation. Si le template échoue, un texte contenant
     # l'URL est envoyé à la place (jamais un message sans le lien).
     INFOBIP_BOOKING_TEMPLATE_NAME: str | None = None  # e.g. "booking_welcome"
+    # True si le template de réservation utilise un BOUTON URL (recommandé par
+    # Meta pour les liens : l'URL de base est enregistrée dans le template, le
+    # suffixe dynamique `/r/{token}` remplit le bouton). False = lien dans le
+    # corps ({{2}}). Meta approuve beaucoup plus facilement les boutons URL que
+    # les URL profondes dans le corps du message.
+    INFOBIP_BOOKING_URL_BUTTON: bool = False
     # Shared secret configured as a custom header on the Infobip webhook
     # subscription (Infobip has no HMAC body-signing for these webhooks —
     # their own docs recommend securing the endpoint via an authorization
