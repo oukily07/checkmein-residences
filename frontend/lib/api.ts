@@ -211,7 +211,9 @@ export interface BookingCreatePayload {
   access_code: string;
   guest_name: string;
   guest_phone: string;
-  guest_email: string;
+  // Optionnel : WhatsApp (Infobip) est le canal principal, l'email (Resend)
+  // n'est qu'un repli. Le backend accepte son absence.
+  guest_email?: string;
   number_of_guests?: number;
   stay_duration?: number;
   checkin_date?: string;

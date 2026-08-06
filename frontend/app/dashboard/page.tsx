@@ -30,9 +30,13 @@ const STATUS_BADGE: Record<string, { label: string; dotColor: string; pulse?: bo
 };
 
 const DELIVERY_LABEL: Record<string, string> = {
-  email_sent: "Email",
+  // Clés actuelles (canal principal WhatsApp) — posées par booking_service
+  whatsapp_sent: "WhatsApp",
+  whatsapp_resent: "WhatsApp (renvoyé)",
+  email_sent: "Email (repli)",
   email_resent: "Email (renvoyé)",
-  email_failed: "Échec email",
+  email_failed: "Échec",
+  // Clés legacy (avant le pivot WhatsApp) — conservées pour les vieux checkins
   sent: "WhatsApp",
   resent: "WhatsApp (renvoyé)",
   failed: "Échec d'envoi",
@@ -446,7 +450,7 @@ function DashboardHost() {
 
   async function handleCreateBooking(e: React.FormEvent) {
     e.preventDefault();
-    if (!roomId || !accessCode.trim() || !guestName.trim() || !guestEmail.trim() || !guestPhone.trim()) return;
+    if (!roomId || !accessCode.trim() || !guestName.trim() || !guestPhone.trim()) return;
     setCreating(true);
     setCreateError(null);
     setCreatedBooking(null);
@@ -458,15 +462,21 @@ function DashboardHost() {
         access_code: accessCode.trim(),
         guest_name: guestName.trim(),
         guest_phone: guestPhone.trim(),
-        guest_email: guestEmail.trim(),
+        // WhatsApp est le canal principal : l'email n'est qu'un repli.
+        // S'il est vide on omet le champ (le backend le gère).
+        ...(guestEmail.trim() ? { guest_email: guestEmail.trim() } : {}),
         ...(checkinDate ? { checkin_date: checkinDate } : {}),
         ...(checkoutDate ? { checkout_date: checkoutDate } : {}),
         ...(stayDuration ? { stay_duration: stayDuration } : {}),
       });
 
       setCreatedBooking(booking);
-      if (booking.status === "link_failed") setDeliveryStatus("Échec de l'envoi par email");
-      else setDeliveryStatus("Envoyé par email");
+      if (booking.status === "link_failed") {
+        setDeliveryStatus("Échec de l'envoi (WhatsApp + email)");
+      } else {
+        const dl = DELIVERY_LABEL[booking.delivery_status ?? ""];
+        setDeliveryStatus(dl ? `Envoyé par ${dl}` : "Lien envoyé");
+      }
       load();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Erreur lors de la création");
@@ -498,7 +508,7 @@ function DashboardHost() {
       await api.resendBookingLink(bookingId);
       load();
     } catch {
-      setActionError("Impossible de renvoyer le lien — vérifiez la configuration email");
+      setActionError("Impossible de renvoyer le lien — vérifiez la configuration WhatsApp/email");
     }
   }
 
@@ -776,8 +786,8 @@ function DashboardHost() {
                     </span>
                     <p className="text-xs text-ink/40 mt-0.5">
                       {createdBooking.status === "link_failed"
-                        ? `L'email n'a pas pu être délivré à ${guestEmail}.`
-                        : `Le lien a été envoyé par email à ${guestEmail}`}
+                        ? "WhatsApp et email ont échoué — copiez le lien ci-dessus ou réessayez."
+                        : `Le lien a été envoyé à ${guestName}${guestEmail ? ` (${DELIVERY_LABEL[createdBooking.delivery_status ?? ""] ?? "WhatsApp"})` : " par WhatsApp"}`}
                     </p>
                   </div>
                 </div>
@@ -813,12 +823,12 @@ function DashboardHost() {
                     <button
                       onClick={async () => {
                         await api.resendBookingLink(createdBooking.id);
-                        setDeliveryStatus("Email renvoyé");
+                        setDeliveryStatus("Lien renvoyé");
                         load();
                       }}
                       className="px-5 py-3 rounded-md border border-stone/50 text-xs font-medium uppercase tracking-[0.15em] text-ink/60 hover:bg-stone/10 transition-all duration-300 active:translate-y-px"
                     >
-                      Renvoyer l'email
+                      Réessayer l'envoi
                     </button>
                   )}
                 </div>
@@ -863,13 +873,12 @@ function DashboardHost() {
                           />
                         </label>
                         <label className="block">
-                          <span className="text-[11px] font-medium text-ink/50 uppercase tracking-wider">Email *</span>
+                          <span className="text-[11px] font-medium text-ink/50 uppercase tracking-wider">Email (repli)</span>
                           <input
                             type="email"
                             value={guestEmail}
                             onChange={(e) => setGuestEmail(e.target.value)}
-                            placeholder="client@exemple.com"
-                            required
+                            placeholder="client@exemple.com (optionnel — WhatsApp en principal)"
                             className="mt-1 w-full px-0 py-2 text-sm bg-transparent border-0 border-b border-stone/50 rounded-none transition-colors duration-300 focus:outline-none focus:border-brass focus:ring-0 placeholder:text-ink/20"
                           />
                         </label>
@@ -948,7 +957,7 @@ function DashboardHost() {
                 <div className="px-12 py-8 bg-stone/5 border-t border-stone/50 flex justify-end">
                   <button
                     type="submit"
-                    disabled={creating || !roomId || !accessCode.trim() || !guestName.trim() || !guestEmail.trim() || !guestPhone.trim()}
+                    disabled={creating || !roomId || !accessCode.trim() || !guestName.trim() || !guestPhone.trim()}
                     className="w-full sm:w-auto px-10 py-3.5 rounded-md bg-ink text-white text-xs font-medium uppercase tracking-[0.2em] transition-all duration-300 disabled:opacity-30 disabled:cursor-not-allowed hover:bg-ink-light active:scale-[0.99] active:translate-y-px"
                   >
                     {creating ? (

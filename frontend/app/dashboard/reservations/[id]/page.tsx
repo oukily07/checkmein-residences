@@ -30,6 +30,16 @@ const STATUS_BADGE: Record<string, { variant: "success" | "warning" | "error" | 
   cancelled: { variant: "error", label: "Annulé" },
 };
 
+// Canal de livraison réel du lien (WhatsApp principal, email repli) —
+// delivery_status est posé par le backend.
+const DELIVERY_LABEL: Record<string, string> = {
+  whatsapp_sent: "WhatsApp",
+  whatsapp_resent: "WhatsApp (renvoyé)",
+  email_sent: "Email (repli)",
+  email_resent: "Email (renvoyé)",
+  email_failed: "Échec",
+};
+
 function formatDate(dateStr: string | null | undefined, locale: string): string {
   if (!dateStr) return "";
   return new Date(dateStr).toLocaleDateString(locale, {
@@ -200,7 +210,8 @@ export default function BookingDetailPage() {
       await api.updateBooking(booking.id, {
         guest_name: editName.trim(),
         guest_phone: editPhone.trim(),
-        guest_email: editEmail.trim(),
+        // Email optionnel : omis si vide (le backend garde l'ancien).
+        ...(editEmail.trim() ? { guest_email: editEmail.trim() } : {}),
         access_code: editCode.trim(),
         number_of_guests: editGuestCount,
         // Dates effaçables : chaîne vide → null (la durée est recalculée côté backend)
@@ -333,7 +344,7 @@ export default function BookingDetailPage() {
                 size="sm"
                 variant="secondary"
               >
-                Renvoyer l'email
+                Renvoyer le lien
               </Button>
               <Button
                 onClick={handleCancel}
@@ -531,13 +542,11 @@ export default function BookingDetailPage() {
             Envoi du lien
           </h3>
           <p className="text-sm text-ink/70">
-            Envoyé par email le {formatDate(booking.sent_at, locale)}
+            Envoyé le {formatDate(booking.sent_at, locale)}
+            {booking.delivery_status && (
+              <> · {DELIVERY_LABEL[booking.delivery_status] ?? booking.delivery_status}</>
+            )}
           </p>
-          {booking.delivery_status && (
-            <p className="text-xs text-ink/40 mt-1">
-              Statut : {booking.delivery_status}
-            </p>
-          )}
         </div>
       )}
 
@@ -557,7 +566,7 @@ export default function BookingDetailPage() {
             <TimelineStep
               status="link_sent"
               currentStatus={booking.status}
-              label="Lien envoyé par email"
+              label="Lien envoyé"
               date={booking.sent_at}
             />
           )}
@@ -637,12 +646,11 @@ export default function BookingDetailPage() {
                   />
                 </label>
                 <label className="flex flex-col gap-1.5 text-sm">
-                  <span className="font-medium text-ink/70">Email</span>
+                  <span className="font-medium text-ink/70">Email (repli — optionnel)</span>
                   <input
                     type="email"
                     value={editEmail}
                     onChange={(e) => setEditEmail(e.target.value)}
-                    required
                     className="border border-stone-dark/40 rounded-seal-sm px-3 py-2 bg-linen focus:border-brass focus:ring-2 focus:ring-brass/15 transition-all text-sm"
                   />
                 </label>
