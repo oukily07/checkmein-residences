@@ -376,6 +376,12 @@ class TestWhatsAppPrimary:
     n'est pas configuré (les autres tests), le repli email reste utilisé.
     """
 
+    @pytest.fixture(autouse=True)
+    def body_url_flag(self, monkeypatch):
+        """Mode lien dans le corps ({{2}}) — pin explicite pour rester hermétique
+        au .env réel (qui active INFOBIP_BOOKING_URL_BUTTON)."""
+        monkeypatch.setattr(settings, "INFOBIP_BOOKING_URL_BUTTON", False)
+
     def test_whatsapp_primary_when_configured(
         self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
     ):
@@ -467,8 +473,30 @@ class TestWhatsAppUrlButton:
         # Bouton URL : suffixe dynamique = "r/{token}" SANS slash initial
         # (le template enregistre déjà le « / » dans l'URL du bouton).
         assert call["url_button"] == {"suffix": f"r/{c.link_token}"}
+        # Langue du template = config (fr), pas le ?lang= du guest.
+        assert call["lang"] == settings.INFOBIP_BOOKING_TEMPLATE_LANG
         # Le texte de repli (si template en échec) contient TOUJOURS l'URL complète.
         assert f"{settings.FRONTEND_URL}/r/{c.link_token}" in call["fallback_text"]
+
+    def test_template_lang_is_config_not_guest_lang(
+        self, db_session, residence, room, mock_email, infobip_settings, monkeypatch
+    ):
+        """Le template est envoyé en INFOBIP_BOOKING_TEMPLATE_LANG même si le
+        guest a choisi une autre langue sur le lien (?lang=). Le template Meta
+        n'étant approuvé qu'en français, on ne doit JAMAIS passer checkin.language
+        comme langue de template (échec Infobip sinon)."""
+        fake = FakeWhatsAppProvider(template_ok=True)
+        monkeypatch.setattr(messaging_service, "get_provider", lambda: fake)
+
+        c = booking_service.create_booking(db_session, residence.id, None, make_payload(room.id))
+        c.language = "en"  # le guest a choisi l'anglais sur le lien (email/page)
+        db_session.flush()
+
+        booking_service.resend_booking_link(db_session, residence.id, c.id)
+
+        call = fake.template_calls[-1]
+        assert call["lang"] == settings.INFOBIP_BOOKING_TEMPLATE_LANG  # "fr", pas "en"
+        assert call["lang"] != "en"
 
     def test_url_button_fallback_still_contains_url(
         self, db_session, residence, room, mock_email, infobip_settings, monkeypatch

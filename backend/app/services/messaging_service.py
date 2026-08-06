@@ -100,19 +100,24 @@ class InfobipProvider(MessagingProvider):
         try:
             from infobip_api_client import ApiClient, Configuration
             from infobip_api_client.api import MessagesApi
-            from infobip_api_client.model import (
+            # ⚠️ le SDK Infobip utilise `models` (pluriel) depuis la v5+ — l'ancien
+            #   `model` (singulier) a disparu et faisait échouer l'import → WhatsApp
+            #   retombait toujours en repli email. Le chemin `exceptions.ApiException`
+            #   est également correct depuis cette version.
+            from infobip_api_client.models import (
                 MessagesApiMessage,
                 MessagesApiMessageContent,
                 MessagesApiMessageTextBody,
                 MessagesApiToDestination,
+                MessagesApiMessageDestination,
                 MessagesApiMessageOptions,
                 MessagesApiTrafficType,
                 MessagesApiOutboundMessageChannel,
                 MessagesApiMessageBodyType,
                 MessagesApiRequest,
                 MessagesApiRequestMessagesInner,
-                ApiException,
             )
+            from infobip_api_client.exceptions import ApiException
         except ImportError as e:
             raise RuntimeError(
                 "infobip-api-python-client is required. Run: pip install infobip-api-python-client"
@@ -136,6 +141,7 @@ class InfobipProvider(MessagingProvider):
                 "MessagesApiMessageContent": MessagesApiMessageContent,
                 "MessagesApiMessageTextBody": MessagesApiMessageTextBody,
                 "MessagesApiToDestination": MessagesApiToDestination,
+                "MessagesApiMessageDestination": MessagesApiMessageDestination,
                 "MessagesApiMessageOptions": MessagesApiMessageOptions,
                 "MessagesApiTrafficType": MessagesApiTrafficType,
                 "MessagesApiOutboundMessageChannel": MessagesApiOutboundMessageChannel,
@@ -163,7 +169,12 @@ class InfobipProvider(MessagingProvider):
 
         content = models.MessagesApiMessageContent(body=text_body)
 
-        destination = models.MessagesApiToDestination(to=to_number)
+        # ⚠️ SDK Infobip v6 : `destinations` attend un oneOf `MessagesApiMessageDestination`.
+        #   Le passer directement en `to=` laisse actual_instance=None → sérialise en `null`
+        #   → Infobip répond E500. Il faut TOUJOURS l'envelopper dans actual_instance.
+        destination = models.MessagesApiMessageDestination(
+            actual_instance=models.MessagesApiToDestination(to=to_number)
+        )
 
         message = models.MessagesApiMessage(
             channel=models.MessagesApiOutboundMessageChannel.WHATSAPP,
@@ -217,6 +228,7 @@ class InfobipProvider(MessagingProvider):
         """
         from infobip_api_client.models import (  # noqa: PLC0415
             MessagesApiMessageDestination,
+            MessagesApiToDestination,
             MessagesApiOutboundTemplateChannel,
             MessagesApiRequest,
             MessagesApiRequestMessagesInner,
@@ -259,7 +271,12 @@ class InfobipProvider(MessagingProvider):
         tmpl_msg = MessagesApiTemplateMessage(
             channel=MessagesApiOutboundTemplateChannel.WHATSAPP,
             sender=settings.INFOBIP_SENDER_ID,
-            destinations=[MessagesApiMessageDestination(to=to_number)],
+            # ⚠️ oneOf : envelopper dans actual_instance, sinon destinations=[null] → E500
+            destinations=[
+                MessagesApiMessageDestination(
+                    actual_instance=MessagesApiToDestination(to=to_number)
+                )
+            ],
             template=template,
             content=content,
         )
@@ -422,20 +439,19 @@ class InfobipProvider(MessagingProvider):
 
     def _extract_response(self, response: Any) -> Dict[str, Any]:
         """Extract relevant fields from Infobip send response."""
-        # Response can be object or dict
-        if hasattr(response, "messages"):
-            messages = response.messages
-        elif isinstance(response, dict):
-            messages = response.get("messages", [])
-        else:
-            return {"message_id": None, "status": "unknown"}
+        # SDK v6 renvoie des modèles pydantic (MessageResponse / MessageResponseDetails),
+        # pas des dicts → normaliser via to_dict() pour accéder aux champs avec .get().
+        data = response.to_dict() if hasattr(response, "to_dict") else response
+        messages = data.get("messages", []) if isinstance(data, dict) else []
 
         if messages and len(messages) > 0:
             msg = messages[0]
-            msg_id = getattr(msg, "messageId", None) or msg.get("messageId")
-            status_obj = getattr(msg, "status", None) or msg.get("status", {})
-            status_name = getattr(status_obj, "name", None) or status_obj.get("name")
-            return {"message_id": msg_id, "status": status_name}
+            if not isinstance(msg, dict):
+                msg = msg.to_dict() if hasattr(msg, "to_dict") else {}
+            status_obj = msg.get("status") or {}
+            if not isinstance(status_obj, dict):
+                status_obj = status_obj.to_dict() if hasattr(status_obj, "to_dict") else {}
+            return {"message_id": msg.get("messageId"), "status": status_obj.get("name")}
 
         return {"message_id": None, "status": "unknown"}
 
@@ -562,14 +578,18 @@ def send_booking_link_whatsapp(
     guest_name: str,
     booking_url: str,
     residence_name: Optional[str] = None,
-    lang: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Envoie le lien de réservation par WhatsApp (canal principal).
 
     Passe par le template Meta ``INFOBIP_BOOKING_TEMPLATE_NAME`` : un message
     business-initiated vers un nouveau contact exige un template approuvé.
-    Si le template échoue (non approuvé, quota, …), le provider retombe sur
-    un texte clair qui contient l'URL (via ``fallback_text``).
+    Le template est envoyé dans la langue ``INFOBIP_BOOKING_TEMPLATE_LANG``
+    (fr) — indépendante de la langue ``?lang=`` du guest, qui ne concerne que
+    l'email repli et la page client (le template de réservation n'est approuvé
+    qu'en français).
+    Si le template échoue (non approuvé, langue inexistante, quota, …), le
+    provider retombe sur un texte clair qui contient l'URL (via
+    ``fallback_text``).
 
     Retourne la réponse du provider (``{"message_id", "status"}``). Lève
     ``MessagingError`` si Infobip n'est pas configuré ou si aucun numéro n'est
@@ -613,7 +633,7 @@ def send_booking_link_whatsapp(
     response = provider.send_template_message(
         to_number,
         settings.INFOBIP_BOOKING_TEMPLATE_NAME,  # type: ignore[arg-type] — garanti par is_whatsapp_configured()
-        lang or "fr",
+        settings.INFOBIP_BOOKING_TEMPLATE_LANG,
         parameters,
         None,  # pas de thread pour un premier contact de réservation
         fallback_text=_booking_link_text(guest_name, booking_url, residence_name),

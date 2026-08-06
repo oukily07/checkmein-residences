@@ -467,7 +467,8 @@ def _send_booking_link(
                     guest_name=guest.first_name or "Cher voyageur",
                     booking_url=booking_url,
                     residence_name=None,
-                    lang=checkin.language,
+                    # Langue du template = INFOBIP_BOOKING_TEMPLATE_LANG (config),
+                    # pas checkin.language (qui ne pilote que l'email + la page).
                 ),
                 checkin.id,
             )

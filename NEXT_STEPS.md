@@ -1,8 +1,7 @@
 # CheckMeIn Résidences — État & checklist de déploiement
 
-> Mise à jour le 2026-07-31 — après finalisation du rename, du cleanup legacy,
-> de la pagination, du détail réservation, du WebSocket, des emails multi-langues
-> et de Redis pub/sub.
+> Mise à jour le 2026-08-06 — pivot WhatsApp-primary (Infobip), audit latence
+> corrigé et poussé (commit `0c41db5`), page welcome rendue serveur.
 
 ---
 
@@ -20,7 +19,11 @@
 | Emails multi-langues fr/en/es/de/ar (lien, rappel, confirmation) | ✅ |
 | `notification_service` → Redis pub/sub (fallback in-process) | ✅ |
 | `BookingUpdateInput` pour PATCH | ✅ |
-| Tests backend | ✅ 91 passed |
+| **WhatsApp = canal principal** (Infobip, template Meta) + repli email Resend | ✅ code prêt + template URL-button intégré (2026-08-06) — **reste : 4 secrets + webhooks** (voir §2) |
+| Envoi du lien différé en arrière-plan (POST rapide, `delivery_status` posé après) | ✅ |
+| **Audit latence** : auth JOIN+cache 30s, `expire_on_commit=False`, FOR UPDATE partagé, `COUNT(*) OVER()`, index composites 0009, GZip ≥500B | ✅ |
+| Page welcome `/r/[code]` rendue **serveur** (SSR, HTML complet sans JS) | ✅ |
+| Tests backend | ✅ 156 passed |
 
 ---
 
@@ -29,9 +32,9 @@
 ### 1. Base de données (Supabase Postgres)
 ```bash
 cd backend
-alembic upgrade head        # applique 0001 → … → 0005
+alembic upgrade head        # applique 0001 → … → 0009
 ```
-La chaîne est : `0001 → 27fefa → c47c99 (pivot) → 0002 → 0003 → 0004 (language) → 0005 (drop legacy)`.
+La chaîne est : `0001 → 27fefa → c47c99 (pivot) → 0002 → 0003 → 0004 (language) → 0005 (drop legacy) → 0006 → 0007 → 0008 → 0009 (index perf)`.
 ⚠️ Sur une base déjà migrée avant cette session, vérifier que `0005` s'applique proprement
 (les tables `qr_codes`/`audit_logs`/`reminder_logs` peuvent déjà manquer — la migration
 droppe ce qui existe).
@@ -44,11 +47,41 @@ SUPABASE_URL=…
 SUPABASE_SERVICE_ROLE_KEY=…
 SUPABASE_ANON_KEY=…
 SUPABASE_JWT_SECRET=…
-RESEND_API_KEY=re_…            # canal email principal — REQUIS
-INFOBIP_API_KEY=…              # WhatsApp secondaire (optionnel)
-FRONTEND_URL=https://…         # base des liens de réservation
+FRONTEND_URL=https://www.yourhouseishere.com
+# ^ DOIT être le domaine enregistré dans le template Meta (le bouton URL pointe
+#   vers https://www.yourhouseishere.com/{{1}}) — pas localhost en production.
+
+# WhatsApp (Infobip) = CANAL PRINCIPAL — les 4 variables suivantes SONT REQUISES :
+INFOBIP_API_KEY=…              # dashboard Infobip → API key management
+INFOBIP_BASE_URL=…             # région, ex. https://xxxx.api.infobip.com
+INFOBIP_SENDER_ID=…            # n° WhatsApp Business E.164, ex. +2126XXXXXXXX
+INFOBIP_BOOKING_TEMPLATE_NAME=… # nom EXACT du template approuvé Meta
+INFOBIP_BOOKING_URL_BUTTON=true # template = BOUTON URL : corps « {{1}} = nom » +
+#                                #   bouton « Accéder à mon séjour » = https://www.yourhouseishere.com/{{1}}
+#                                #   (le {{1}} du bouton = suffixe r/{token}, distinct du {{1}} du corps)
+INFOBIP_BOOKING_TEMPLATE_LANG=fr # langue du template (approuvé QU'EN FRANÇAIS)
+INFOBIP_WEBHOOK_SECRET=…       # secret partagé → AUSSI en header X-Webhook-Secret
+#                                #   sur les 2 webhooks Infobip (inbound + delivery)
+
+# Email (Resend) = REPLI automatique si WhatsApp échoue — requis par défaut
+RESEND_API_KEY=re_…
 REDIS_URL=…                    # optionnel — absent → mode in-process
 ```
+> ⚠️ Sans les 4 `INFOBIP_*` requis, `is_whatsapp_configured()` = False → le lien
+> part par **email uniquement** (repli). Avec elles, WhatsApp envoie en premier, et
+> bascule sur email seulement si Infobip échoue.
+>
+> **Webhooks à configurer dans le portail Infobip** (Channel → WhatsApp → Settings
+> → Webhooks), pour que les réponses/delivery reports du client arrivent dans le
+> dashboard hôte :
+> - **Inbound** → `https://<api>/api/v1/messaging/webhooks/infobip/inbound`
+> - **Delivery** → `https://<api>/api/v1/messaging/webhooks/infobip/delivery`
+> - Ajouter le header `X-Webhook-Secret: <INFOBIP_WEBHOOK_SECRET>` sur les DEUX.
+>   Sans lui, les webhooks sont refusés en 401 (fail-closed).
+>
+> 🎯 Template approuvé (intégration faite 2026-08-06) : corps français
+> « {{1}}, votre réservation est confirmée. Cliquez sur le bouton ci-dessous… »
+> + bouton URL « Accéder à mon séjour » (base `https://www.yourhouseishere.com/{{1}}`).
 
 ### 3. Démarrage backend
 ```bash
@@ -65,7 +98,7 @@ npx next build && npx next start
 
 ### 5. Tests avant mise en prod
 ```bash
-cd backend && python -m pytest tests/ -q   # 91 passed attendus
+cd backend && python -m pytest tests/ -q   # 157 passed attendus
 cd frontend && npx tsc --noEmit            # 0 erreur
 ```
 

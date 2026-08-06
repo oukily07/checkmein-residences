@@ -26,8 +26,8 @@ est utile pour le nouveau produit.
 - **Backend** : Python FastAPI + SQLAlchemy + PostgreSQL (Supabase)
 - **Frontend** : Next.js 14 (React/TypeScript)
 - **Auth** : Supabase Auth (JWT)
-- **Email** : Resend (canal principal)
-- **WhatsApp** : Infobip (canal secondaire, rappels)
+- **WhatsApp** : Infobip (canal **principal** d'envoi du lien, template Meta approuvé)
+- **Email** : Resend (canal **repli** automatique si WhatsApp échoue)
 - **Stockage** : Supabase Storage (logos, signatures)
 - **OCR** : DocTR (hérité du produit hôtel — à évaluer si vraiment nécessaire)
 
@@ -43,9 +43,9 @@ est utile pour le nouveau produit.
 | Chambre | **Appartement** (Room) | Unité meublée avec sa propre config |
 | Client hôtel | **Voyageur** (Guest) | Reçoit un lien, scanne son ID, récupère le code TTLock |
 | Réceptionniste | **Gestionnaire** (Admin) | Crée les résas depuis le dashboard |
-| Scan QR code | **Lien sécurisé** (link_token) | Envoyé par email, pas de QR |
+| Scan QR code | **Lien sécurisé** (link_token) | Envoyé par WhatsApp (repli email), pas de QR |
 | Dates de séjour | **Horaires fixes** par appartement | Pas de checkin/checkout_date par réservation |
-| WhatsApp canal principal | **Email canal principal** (Resend) | Décision client Salamanca §7 |
+| Email canal principal | **WhatsApp canal principal** (Infobip) + email repli (Resend) | Décision client Salamanca §7 |
 | Plusieurs IDs par résa | **Une seule pièce d'identité** | Décision client Salamanca §1 |
 
 ### Rôles (StaffRole)

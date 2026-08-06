@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     # corps ({{2}}). Meta approuve beaucoup plus facilement les boutons URL que
     # les URL profondes dans le corps du message.
     INFOBIP_BOOKING_URL_BUTTON: bool = False
+    # Langue du template de réservation Meta (ex. "fr"). Le template n'est
+    # approuvé QUE dans cette langue (français pour Salamanca) → on l'envoie
+    # toujours dans cette langue, quel que soit `?lang=` choisi par le guest
+    # (cette préférence ne concerne que l'email repli et la page client).
+    # Si d'autres langues sont approuvées plus tard, mapper ici
+    # (checkin.language → code template Infobip).
+    INFOBIP_BOOKING_TEMPLATE_LANG: str = "fr"
     # Shared secret configured as a custom header on the Infobip webhook
     # subscription (Infobip has no HMAC body-signing for these webhooks —
     # their own docs recommend securing the endpoint via an authorization
