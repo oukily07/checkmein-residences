@@ -1,50 +1,50 @@
-"use client";
-
-import { useEffect, useState } from "react";
 import Link from "next/link";
+import { cookies, headers } from "next/headers";
 import { api, BookingPublicOut } from "@/lib/api";
-import { useI18n } from "@/lib/i18n/I18nProvider";
-import LanguageSelector from "@/components/LanguageSelector";
+import { getDict, LOCALES, translate } from "@/lib/i18n/translations";
+import type { Locale, TranslationDict } from "@/lib/i18n/translations";
+import WelcomeClient from "./WelcomeClient";
 
-export default function WelcomePage({ params }: { params: { code: string } }) {
-  const { t, locale } = useI18n();
-  const [booking, setBooking] = useState<BookingPublicOut | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState(false);
-  const [showAccessCode, setShowAccessCode] = useState(false);
-  const [showAllInfo, setShowAllInfo] = useState(false);
+// Rendu serveur : la page arrive complète (HTML + données de résolution)
+// depuis le serveur Next.js — le client mobile qui tape sur le lien WhatsApp
+// voit le contenu immédiatement, sans télécharger le bundle JS ni attendre un
+// round-trip API. La résolution a des effets de bord (LINK_OPENED, langue)
+// et dépend du code du lien : jamais de cache statique.
+export const dynamic = "force-dynamic";
 
-  useEffect(() => {
-    api
-      .resolveBookingLink(params.code, locale)
-      .then((data) => {
-        setBooking(data);
-        // Montrer le code seulement si :
-        // 1. scan d'identité optionnel (pas de fonctionnalité ID), OU
-        // 2. le client a déjà fait le scan (statut avancé)
-        // → Le code n'est JAMAIS montré immédiatement (client Salamanca §5)
-        const alreadyScanned = ["identity_verified", "signed", "completed"].includes(data.status);
-        if (!data.requires_identity_scan || alreadyScanned) {
-          setShowAccessCode(true);
-        }
-        setShowAllInfo(alreadyScanned || !data.requires_identity_scan);
-      })
-      .catch(() => setError(true))
-      .finally(() => setLoaded(true));
-  }, [params.code, locale]);
+/** Détecte la langue côté serveur : cookie (choix explicite) → Accept-Language → en. */
+function detectLocale(cookieVal: string | undefined, acceptLanguage: string | null): Locale {
+  if (cookieVal && LOCALES.some((l) => l.value === cookieVal)) return cookieVal as Locale;
+  const nav = (acceptLanguage ?? "").toLowerCase();
+  const lang = nav.slice(0, 2);
+  if (LOCALES.some((l) => l.value === lang)) return lang as Locale;
+  return "en";
+}
 
-  if (!loaded) {
-    return (
-      <main className="min-h-screen bg-stone flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-5">
-          <div className="w-12 h-12 rounded-full border-2 border-brass/30 border-t-brass animate-spin" />
-          <p className="text-ink/40 text-sm font-mono tracking-widest animate-pulse-soft">CHARGEMENT</p>
-        </div>
-      </main>
-    );
+export default async function WelcomePage({ params }: { params: { code: string } }) {
+  const code = params.code;
+
+  // En Next.js 14, cookies()/headers() sont synchrones.
+  const locale = detectLocale(cookies().get("checkmein-locale")?.value, headers().get("accept-language"));
+  const dict: TranslationDict = getDict(locale);
+  const t = (key: string, params?: Record<string, string>) => translate(dict, key, params);
+
+  let booking: BookingPublicOut | null = null;
+  let error = false;
+  try {
+    booking = await api.resolveBookingLink(code, locale);
+  } catch {
+    error = true;
   }
 
-  // ── Lien invalide ──
+  // Déterminisme identique à l'ancienne page client : le code n'est JAMAIS
+  // montré immédiatement (client Salamanca §5) — seulement si le scan est
+  // optionnel ou déjà fait (statut avancé).
+  const alreadyScanned = booking ? ["identity_verified", "signed", "completed"].includes(booking.status) : false;
+  const showAccessCode = booking ? (!booking.requires_identity_scan || alreadyScanned) : false;
+  const showAllInfo = booking ? (alreadyScanned || !booking.requires_identity_scan) : false;
+
+  // ── Lien invalide / expiré ──
   if (error || !booking) {
     return (
       <main className="min-h-screen bg-stone flex items-center justify-center p-6">
@@ -165,10 +165,10 @@ export default function WelcomePage({ params }: { params: { code: string } }) {
       <div className="h-1 bg-seal-gradient opacity-80" />
 
       <div className="px-6 py-8 max-w-lg mx-auto animate-reveal">
-        {/* Language selector */}
+        {/* Language selector — îlot client (cookie + refresh pour rester en SSR) */}
         <div className="flex justify-end mb-8">
           <div className="bg-linen/90 backdrop-blur rounded-seal-full px-3 py-1.5 shadow-warm border border-stone/60">
-            <LanguageSelector />
+            <WelcomeClient locale={locale} />
           </div>
         </div>
 
@@ -212,7 +212,7 @@ export default function WelcomePage({ params }: { params: { code: string } }) {
                 {t("scan_to_unlock")}
               </p>
               <Link
-                href={`/r/${params.code}/checkin/identity?checkin_id=${booking.booking_id}&requires_signature=${booking.requires_signature}`}
+                href={`/r/${code}/checkin/identity?checkin_id=${booking.booking_id}&requires_signature=${booking.requires_signature}`}
                 className="inline-block bg-brass hover:bg-brass-dark text-linen font-medium py-3 px-8 rounded-seal transition-all"
               >
                 {t("scan_my_id")}

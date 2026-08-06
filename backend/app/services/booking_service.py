@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTasks
 
 from app.core.config import settings
 from app.models.checkin import CheckIn, CheckInStatus
@@ -235,6 +236,8 @@ def create_booking(
     residence_id: uuid.UUID,
     staff_id: uuid.UUID | None,
     payload: BookingCreateInput,
+    background: BackgroundTasks | None = None,
+    room: Room | None = None,
 ) -> CheckIn:
     """Crée une réservation déclenchée par l'hôte.
 
@@ -245,8 +248,17 @@ def create_booking(
     4. Génère un link_token unique pour le lien client
     5. Envoie le lien par WHATSAPP via Infobip (canal principal), repli email
 
+    ``background`` : si fourni (FastAPI BackgroundTasks), l'envoi du lien est
+    DÉPORTÉ après la réponse HTTP — le POST /reservations répond en ~100 ms au
+    lieu d'attendre l'appel réseau Infobip (0,5-2 s). Le statut est posé
+    optimiste (LINK_SENT — le lien est valide dès maintenant) ; la tâche de
+    fond ``_send_booking_link_background`` posera ``delivery_status`` et
+    basculera en LINK_FAILED si WhatsApp ET le repli email échouent tous les
+    deux. Si ``background`` est None (défaut, tests), l'envoi reste synchrone
+    (comportement historique).
+
     Returns:
-        Le CheckIn créé (statut LINK_SENT ou PENDING selon l'envoi).
+        Le CheckIn créé (statut LINK_SENT, ou LINK_FAILED si l'envoi synchrone échoue).
     """
     # 0. Verrou anti-course (TOCTOU) : on verrouille la ligne Room en écriture
     #    (SELECT ... FOR UPDATE) AVANT la vérification de conflit. Deux POST
@@ -255,14 +267,21 @@ def create_booking(
     #    conflit voit la réservation fraîchement créée → DuplicateBookingError
     #    propre, au lieu d'une double réservation active sur le même logement.
     #    SQLite (tests) ignore FOR UPDATE → aucun impact sur la suite.
-    room_row = (
-        db.query(Room)
-        .filter(Room.id == payload.room_id)
-        .with_for_update()
-        .first()
-    )
-    if room_row is None:
-        raise ValueError("Appartement introuvable")
+    #
+    #    Si ``room`` est fourni (endpoint HTTP), il est DÉJÀ verrouillé par
+    #    l'endpoint (SELECT ... FOR UPDATE avec filtre is_active) — on évite
+    #    une seconde requête (~80 ms) en le réutilisant.
+    if room is None:
+        room_row = (
+            db.query(Room)
+            .filter(Room.id == payload.room_id)
+            .with_for_update()
+            .first()
+        )
+        if room_row is None:
+            raise ValueError("Appartement introuvable")
+    else:
+        room_row = room
 
     # 1. Vérifier les conflits (fenêtre glissante, pas de dates)
     conflicting = has_conflicting_booking(
@@ -324,22 +343,68 @@ def create_booking(
     db.add(checkin)
     db.flush()
 
-    # 4. Envoyer le lien — WhatsApp (Infobip) en principal, email (Resend) en repli
-    try:
-        _send_booking_link(db, checkin, guest)
-        checkin.status = CheckInStatus.LINK_SENT
-        checkin.sent_at = datetime.now(timezone.utc)
-    except Exception as send_err:
-        logger.error(
-            "Booking link send failed (WhatsApp + repli email) for checkin=%s room=%s: %s",
-            checkin.id, payload.room_id, send_err,
-        )
-        checkin.status = CheckInStatus.LINK_FAILED
-        checkin.delivery_status = checkin.delivery_status or "email_failed"
+    # 4. Envoyer le lien — WhatsApp (Infobip) en principal, email (Resend) en repli.
+    #    Différé en arrière-plan si ``background`` est fourni (POST rapide).
+    if background is not None:
+        checkin.status = CheckInStatus.LINK_SENT  # optimiste : le lien est valide dès maintenant
+        background.add_task(_send_booking_link_background, checkin.id)
+    else:
+        try:
+            _send_booking_link(db, checkin, guest)
+            checkin.status = CheckInStatus.LINK_SENT
+            checkin.sent_at = datetime.now(timezone.utc)
+        except Exception as send_err:
+            logger.error(
+                "Booking link send failed (WhatsApp + repli email) for checkin=%s room=%s: %s",
+                checkin.id, payload.room_id, send_err,
+            )
+            checkin.status = CheckInStatus.LINK_FAILED
+            checkin.delivery_status = checkin.delivery_status or "email_failed"
 
     db.commit()
-    db.refresh(checkin)
+    # Pas de db.refresh : expire_on_commit=False (db/session.py) garde les
+    # valeurs en mémoire — un refresh ouvrirait une 2e transaction (~240 ms sur
+    # le pooler) pour des valeurs déjà connues (id, status, created_at…).
     return checkin
+
+
+def _send_booking_link_background(checkin_id: uuid.UUID) -> None:
+    """Envoie le lien de réservation en tâche de fond, APRÈS la réponse HTTP.
+
+    La session de la requête (``get_db``) est fermée quand la réponse part —
+    la tâche ouvre donc sa PROPRE session (``SessionLocal``) et recharge la
+    réservation. Pose ``delivery_status`` (whatsapp_sent / email_sent / ...)
+    et bascule en LINK_FAILED si les deux canaux échouent.
+
+    Les tests n'exercent pas ce chemin (ils appellent ``create_booking`` sans
+    ``background``) ; en production PostgreSQL, une nouvelle session dans un
+    worker uvicorn est sans risque (pool partagé).
+    """
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        checkin = db.query(CheckIn).filter(CheckIn.id == checkin_id).first()
+        if checkin is None:
+            logger.warning("Background link send: checkin %s introuvable", checkin_id)
+            return
+        guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+        try:
+            _send_booking_link(db, checkin, guest)
+            checkin.status = CheckInStatus.LINK_SENT
+            checkin.sent_at = datetime.now(timezone.utc)
+        except Exception as send_err:
+            logger.error(
+                "Booking link send failed in background for checkin=%s room=%s: %s",
+                checkin.id, checkin.room_id, send_err,
+            )
+            checkin.status = CheckInStatus.LINK_FAILED
+            checkin.delivery_status = checkin.delivery_status or "email_failed"
+        db.commit()
+    except Exception:
+        logger.exception("Background link send crashed for checkin=%s", checkin_id)
+    finally:
+        db.close()
 
 
 def _send_booking_link_email(

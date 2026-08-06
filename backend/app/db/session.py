@@ -14,7 +14,15 @@ engine = create_engine(
     # connect hang is what made Railway's healthcheck fail with no log.
     connect_args={"connect_timeout": 15},
 )
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+# ``expire_on_commit=False`` : après COMMIT, les instances gardent leurs
+# valeurs en mémoire (déjà peuplées par le flush via INSERT/UPDATE ... RETURNING).
+# Avec le défaut (True), toute lecture post-commit re-déclenche une requête —
+# coûteux sur Supabase où le POOLER (pgbouncer, transaction mode) facture
+# ~240 ms par transaction : le POST /reservations ouvrait une 2e transaction
+# (refresh + re-lecture du guest) juste pour resservir des valeurs déjà connues.
+# Les sessions sont strictement request-scoped (get_db) → pas de données
+# périmées d'une requête à l'autre.
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, expire_on_commit=False, bind=engine)
 
 
 def get_db():

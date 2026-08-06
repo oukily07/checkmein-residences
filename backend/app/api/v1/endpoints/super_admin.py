@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, require_role
+from app.api.deps import clear_profile_cache, get_current_user, require_role
 from app.core.config import settings
 from app.core.supabase_client import get_supabase_admin
 from app.db.session import get_db
@@ -158,6 +158,10 @@ def toggle_residence_service(
     residence.is_active = payload.is_active
     db.commit()
     db.refresh(residence)
+
+    # La suspension doit couper les endpoints du dashboard à la requête
+    # suivante — on vide le cache de profils (qui embarque residence_is_active).
+    clear_profile_cache()
 
     return ToggleServiceResult(
         residence_id=residence.id,

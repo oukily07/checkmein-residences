@@ -14,7 +14,8 @@ Mise à jour d'après les réponses client (reponses_client_salamanca.md) :
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_residence_id, require_role
@@ -37,6 +38,7 @@ router = APIRouter()
 @router.post("/reservations", response_model=BookingOut, status_code=status.HTTP_201_CREATED)
 def create_reservation(
     payload: BookingCreateInput,
+    background_tasks: BackgroundTasks,
     residence_id: uuid.UUID = Depends(get_current_residence_id),
     current_user: CurrentUser = Depends(require_role(StaffRole.ADMIN)),
     db: Session = Depends(get_db),
@@ -47,13 +49,22 @@ def create_reservation(
     éventuellement l'email) du voyageur, colle le code TTLock — le système
     crée la réservation et envoie automatiquement le lien par WhatsApp
     (Infobip), avec repli email (Resend).
+
+    L'envoi du lien est différé en arrière-plan (``BackgroundTasks``) : le
+    POST répond immédiatement, l'appel réseau Infobip (0,5-2 s) ne retarde
+    plus le formulaire hôte. ``delivery_status`` est posé par la tâche de
+    fond et réapparaît au prochain rafraîchissement de la liste.
     """
-    # Vérifier que la room existe et appartient à cet hôtel
+    # Vérifier que la room existe et appartient à cet hôtel. Le verrou
+    # FOR UPDATE est pris ICI (au lieu de dans create_booking) : la room est
+    # passée au service qui évite ainsi une seconde requête — deux POST
+    # simultanés se sérialisent toujours sur la même ligne verrouillée, et le
+    # conflit est ensuite vu par le check de create_booking.
     room = db.query(Room).filter(
         Room.id == payload.room_id,
         Room.residence_id == residence_id,
         Room.is_active.is_(True),
-    ).first()
+    ).with_for_update().first()
     if not room:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -66,6 +77,8 @@ def create_reservation(
             residence_id=residence_id,
             staff_id=current_user.id,
             payload=payload,
+            background=background_tasks,
+            room=room,
         )
     except booking_service.DuplicateBookingError as e:
         raise HTTPException(
@@ -207,30 +220,43 @@ def list_reservations(
             | CheckIn.guest_phone.ilike(f"%{q}%")
         )
 
-    # Total avant pagination
-    total = query.count()
-
-    # Pagination + tri
-    checkins = (
-        query.order_by(CheckIn.created_at.desc())
+    # Pagination + tri + total en UNE requête : `COUNT(*) OVER ()` calcule le
+    # nombre de lignes du filtre complet AVANT le LIMIT/OFFSET (sémantique
+    # identique à un .count() séparé) — on élimine un aller-retour DB (~80 ms).
+    rows = (
+        query.with_entities(CheckIn, func.count().over().label("_total"))
+        .order_by(CheckIn.created_at.desc())
         .offset((page - 1) * per_page)
         .limit(per_page)
         .all()
     )
+    checkins = [r[0] for r in rows]
+    total = rows[0][1] if rows else 0
 
-    # Bulk-load Room + Guest en 2 requêtes au lieu de 2N (N+1 fix)
+    # Bulk-load Room + Guest + IdentityDocument en 3 requêtes au lieu de 3N
+    # (N+1 fix) : chaque boucle qui interrogeait la base par réservation a été
+    # remplacée par un IN groupé — sur une page de 20 réservations, 60
+    # requêtes (20 Room + 20 Guest + 20 IdentityDocument) deviennent 3.
+    checkin_ids = [c.id for c in checkins]
     room_map = {r.id: r for r in db.query(Room).filter(Room.id.in_([c.room_id for c in checkins])).all()}
     guest_map = {g.id: g for g in db.query(Guest).filter(Guest.id.in_([c.guest_id for c in checkins])).all()}
+    doc_map = {}
+    if checkin_ids:
+        doc_map = {
+            d.check_in_id: d
+            for d in db.query(IdentityDocument)
+            .filter(
+                IdentityDocument.check_in_id.in_(checkin_ids),
+                IdentityDocument.is_confirmed_by_guest.is_(True),
+            )
+            .all()
+        }
 
     out = []
     for c in checkins:
         room = room_map.get(c.room_id)
         guest = guest_map.get(c.guest_id)
-        doc = (
-            db.query(IdentityDocument)
-            .filter(IdentityDocument.check_in_id == c.id, IdentityDocument.is_confirmed_by_guest.is_(True))
-            .first()
-        )
+        doc = doc_map.get(c.id)
 
         booking_url = (
             f"{settings.FRONTEND_URL}/r/{c.link_token}"
@@ -267,7 +293,11 @@ def list_reservations(
 
 def _booking_to_out(db: Session, checkin: CheckIn, room_number: str) -> BookingOut:
     """Convertit un CheckIn en BookingOut pour les réponses."""
-    guest = db.query(Guest).filter(Guest.id == checkin.guest_id).first()
+    # db.get interroge l'identity map d'abord : sur le POST /reservations le
+    # guest vient d'être créé dans cette session → 0 requête (évite d'ouvrir
+    # une 2e transaction ~240 ms sur le pooler). Sur les autres chemins
+    # (GET / detail), il retombe sur un SELECT normal.
+    guest = db.get(Guest, checkin.guest_id)
     booking_url = (
         f"{settings.FRONTEND_URL}/r/{checkin.link_token}"
         if checkin.link_token else None

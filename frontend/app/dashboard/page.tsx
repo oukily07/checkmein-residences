@@ -295,6 +295,12 @@ function DashboardHost() {
   const [createdBooking, setCreatedBooking] = useState<Booking | null>(null);
   const [deliveryStatus, setDeliveryStatus] = useState<string | null>(null);
 
+  // Timer de réconciliation de l'envoi différé : après la création d'une
+  // réservation, l'envoi WhatsApp part en arrière-plan côté backend — on
+  // re-charge la liste silencieusement ~2,5 s plus tard pour afficher le
+  // statut de livraison réel (whatsapp_sent / email_sent / link_failed).
+  const sendReconcileTimer = useRef<number | null>(null);
+
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedBookingId, setCopiedBookingId] = useState<string | null>(null);
 
@@ -321,6 +327,9 @@ function DashboardHost() {
 
   useEffect(() => {
     setMounted(true);
+    return () => {
+      if (sendReconcileTimer.current != null) window.clearTimeout(sendReconcileTimer.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -366,9 +375,11 @@ function DashboardHost() {
     }).catch(() => {}).finally(() => setBuildingsLoading(false));
   }, []);
 
-  const load = useCallback(() => {
+  const load = useCallback((opts?: { quiet?: boolean }) => {
     if (!selectedResidence) return;
-    setLoading(true);
+    // Mode silencieux : rafraîchit sans faire clignoter le skeleton — utilisé
+    // par la réconciliation de l'envoi différé (le contenu reste affiché).
+    if (!opts?.quiet) setLoading(true);
     setError(null);
     Promise.all([
       api.listApartments(selectedResidence).catch(() => [] as Apartment[]),
@@ -473,6 +484,29 @@ function DashboardHost() {
       setCreatedBooking(booking);
       if (booking.status === "link_failed") {
         setDeliveryStatus("Échec de l'envoi (WhatsApp + email)");
+      } else if (!booking.sent_at) {
+        // Envoi différé en arrière-plan (backend) : le POST répond avant la
+        // fin de l'appel Infobip. On affiche « Envoi en cours » puis on
+        // re-charge silencieusement la liste ET on re-sonde cette réservation
+        // pour révéler le statut de livraison réel (whatsapp_sent /
+        // email_sent / link_failed).
+        setDeliveryStatus("Envoi en cours...");
+        if (sendReconcileTimer.current != null) window.clearTimeout(sendReconcileTimer.current);
+        sendReconcileTimer.current = window.setTimeout(async () => {
+          load({ quiet: true });
+          try {
+            const fresh = await api.getBooking(booking.id);
+            if (fresh.status === "link_failed") {
+              setDeliveryStatus("Échec de l'envoi (WhatsApp + email)");
+            } else {
+              const dl = DELIVERY_LABEL[fresh.delivery_status ?? ""];
+              setDeliveryStatus(dl ? `Envoyé par ${dl}` : "Lien envoyé");
+            }
+          } catch {
+            // La re-sonde a échoué — on garde « Envoi en cours... »; la liste
+            // rafraîchie par load() montre déjà le statut réel.
+          }
+        }, 2500);
       } else {
         const dl = DELIVERY_LABEL[booking.delivery_status ?? ""];
         setDeliveryStatus(dl ? `Envoyé par ${dl}` : "Lien envoyé");
@@ -755,7 +789,7 @@ function DashboardHost() {
             <div className="w-2 h-2 mx-auto mb-4 rounded-full bg-clay"></div>
             <p className="text-sm text-ink/60 mb-4">{error}</p>
             <button
-              onClick={load}
+              onClick={() => load()}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-md bg-ink text-white text-xs font-medium uppercase tracking-[0.15em] hover:bg-ink-light transition-all duration-300 active:translate-y-px"
             >
               Réessayer
@@ -989,7 +1023,7 @@ function DashboardHost() {
                 </p>
               </div>
               <button
-                onClick={load}
+                onClick={() => load()}
                 className="w-9 h-9 rounded-md border border-stone/50 flex items-center justify-center text-ink/40 hover:text-ink hover:border-ink/30 hover:bg-stone/10 transition-colors duration-300 active:translate-y-px"
                 aria-label="Actualiser"
               >

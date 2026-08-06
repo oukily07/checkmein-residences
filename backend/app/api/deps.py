@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from fastapi import Depends, HTTPException, status
@@ -14,6 +15,22 @@ from app.schemas.auth import CurrentUser
 # via supabase-js on the frontend) — kept only so FastAPI's OpenAPI docs
 # render an auth flow. See frontend/lib/supabase.ts for real login.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
+
+# Cache court (30 s) du profil staff + statut de la résidence, pour éviter une
+# requête DB par requête HTTP sur le dashboard (qui en fait ~10 au chargement).
+# Le JWT est TOUJOURS décodé et vérifié (signature ES256 + exp) à chaque requête
+# — on ne cache que le lookup profile→résidence, pas l'authentification. La
+# fenêtre de 30 s est sans impact pour un staff actif ; la suspension d'une
+# résidence passe par `toggle_residence_service`, qui vide ce cache de façon
+# synchrone → la coupure est effective à la requête suivante.
+_PROFILE_CACHE_TTL_S = 30.0
+_profile_cache: dict[uuid.UUID, tuple[float, CurrentUser]] = {}
+
+
+def clear_profile_cache() -> None:
+    """Vide le cache de profils — appelé quand un staff ou une résidence change
+    (toggle de service, désactivation d'un staff, changement de rôle)."""
+    _profile_cache.clear()
 
 
 def get_current_user(token: str | None = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> CurrentUser:
@@ -37,14 +54,35 @@ def get_current_user(token: str | None = Depends(oauth2_scheme), db: Session = D
     except (ValueError, TypeError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token")
 
-    profile = db.query(StaffProfile).filter(StaffProfile.id == user_uuid, StaffProfile.is_active.is_(True)).first()
-    if not profile:
+    cached = _profile_cache.get(user_uuid)
+    if cached is not None and time.monotonic() - cached[0] < _PROFILE_CACHE_TTL_S:
+        return cached[1]
+
+    # Profil + résidence en UNE requête (OUTER JOIN : un staff sans résidence —
+    # super_admin — doit toujours résoudre son profil). La requête séparée
+    # Residence de get_current_residence_id est ainsi éliminée (~80 ms/requête).
+    row = (
+        db.query(StaffProfile, Residence)
+        .outerjoin(Residence, Residence.id == StaffProfile.residence_id)
+        .filter(StaffProfile.id == user_uuid, StaffProfile.is_active.is_(True))
+        .first()
+    )
+    if row is None or row[0] is None:
         # Token is valid (Supabase Auth accepted the login) but no
         # staff_profiles row exists yet — happens if the signup trigger
         # hasn't run or this user was never invited as staff.
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No staff profile found for this account")
+    profile, residence = row
 
-    return CurrentUser(id=profile.id, email=email or "", role=profile.role, residence_id=profile.residence_id)
+    user = CurrentUser(
+        id=profile.id,
+        email=email or "",
+        role=profile.role,
+        residence_id=profile.residence_id,
+        residence_is_active=residence.is_active if residence is not None else None,
+    )
+    _profile_cache[user_uuid] = (time.monotonic(), user)
+    return user
 
 
 def get_current_residence_id(current_user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)) -> uuid.UUID:
@@ -67,10 +105,17 @@ def get_current_residence_id(current_user: CurrentUser = Depends(get_current_use
     if not current_user.residence_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is not attached to a residence")
 
-    residence = db.query(Residence).filter(Residence.id == current_user.residence_id).first()
-    if not residence:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Residence not found for this account")
-    if not residence.is_active:
+    # Statut lu depuis le profil joint dans get_current_user (0 requête en
+    # prod). Le repli requête directe ne sert que pour les chemins qui
+    # bypassent get_current_user (fakes de test) — en prod residence_is_active
+    # est toujours posé par get_current_user.
+    is_active = current_user.residence_is_active
+    if is_active is None:
+        residence = db.query(Residence).filter(Residence.id == current_user.residence_id).first()
+        if not residence:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Residence not found for this account")
+        is_active = residence.is_active
+    if not is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cette résidence est temporairement suspendue — service indisponible",

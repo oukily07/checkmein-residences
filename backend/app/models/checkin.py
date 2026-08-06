@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, Integer, String
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +35,15 @@ class CheckIn(UUIDPKMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "check_ins"
+
+    # Composite indexes du hot path dashboard hôte : la liste paginée filtre
+    # par residence_id et trie par created_at DESC (migration 0009).
+    # Un index (residence_id, created_at DESC) évite le filesort Postgres sur
+    # chaque page ; (residence_id, status) rend le filtre ?status= index-driven.
+    __table_args__ = (
+        Index("ix_check_ins_residence_created_at", "residence_id", text("created_at DESC")),
+        Index("ix_check_ins_residence_status", "residence_id", "status"),
+    )
 
     residence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("residences.id"), nullable=False, index=True)
     room_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("rooms.id"), nullable=False, index=True)

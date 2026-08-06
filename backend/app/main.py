@@ -3,6 +3,7 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -67,6 +68,14 @@ class SecurityHeadersMiddleware:
 
 app.add_middleware(SecurityHeadersMiddleware)
 # ── End security headers ────────────────────────────────────────────────────
+
+# GZip — ajouté EN DERNIER → middleware le plus externe : il compresse le
+# corps de toutes les réponses HTTP ≥ 500 octets (liste/détail réservation,
+# OCR, etc.). Le JSON était jusque-là transféré en clair ; sur le dashboard
+# hôte (liste ~5-10 Ko) et les pages guest (infos appartement), ça réduit
+# la charge réseau de ~70 % sans aucun coût CPU significatif à cette
+# échelle. Les WebSockets ne passent pas par ici (scope != http).
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 

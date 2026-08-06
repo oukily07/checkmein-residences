@@ -10,6 +10,10 @@ class CurrentUser(BaseModel):
     email: str
     role: StaffRole
     residence_id: uuid.UUID | None
+    # Statut de la résidence lu en une seule requête jointe (voir deps.py) —
+    # None si le staff n'a pas de résidence ou si la valeur n'est pas chargée
+    # (fakes de test). Évite une requête Residence par requête HTTP.
+    residence_is_active: bool | None = None
 
 
 class StaffInviteRequest(BaseModel):
