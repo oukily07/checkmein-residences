@@ -15,7 +15,12 @@ boto3==1.35.24
 opencv-python-headless>=4.11.0
 numpy==2.2.1
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch>=2.0.0
+# torch + torchvision épinglés sur la paire CPU 2.9.1/0.24.1 (index officiel).
+# Le ``+cpu`` n'existe que sur cet index : un venv frais reçoit le CPU-only
+# (~200 Mo) au lieu du bundle CUDA PyPI (~2 Go). ``torchvision==0.24.1+cpu``
+# exige exactement ``torch==2.9.1`` (METADATA du wheel) → paire stable.
+torch==2.9.1+cpu
+torchvision==0.24.1+cpu
 python-doctr>=0.9.0
 websockets==13.1
 infobip-api-python-client>=1.0.0

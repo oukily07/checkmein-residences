@@ -9,18 +9,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 0. Libs système pour OpenCV headless. ``cv2`` lie ``libgthread-2.0.so.0``
-#    (glib), absent de ``python:*-slim`` → ``import cv2`` lève ImportError au
-#    démarrage de l'app. ``libglib2.0-0`` fournit ces deux .so ; la variante
-#    headless n'a pas besoin de libGL.
-RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 \
+# 0. Libs système pour OpenCV. ``cv2`` lie ``libgthread-2.0.so.0`` (glib),
+#    absent de ``python:*-slim`` → ``import cv2`` lève ImportError au démarrage
+#    de l'app. ``libglib2.0-0`` fournit ces .so. On ajoute ``libgl1`` (libGL.so.1) :
+#    python-doctr 1.0.1 tire ``opencv-python`` NON-headless, qui a besoin de
+#    libGL — sans lui, ``import cv2`` échoue au démarrage selon l'ordre de
+#    résolution pip entre headless et non-headless.
+RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 \
     && rm -rf /var/lib/apt/lists/*
 
-# 1. torch CPU épinglé sur la wheel CPU-only de l'index officiel.
-#    Sans ce pin, pip prendrait le torch 2.13.0 de PyPI — bundle CUDA ~2 Go,
-#    inutile en CPU-only et risqué dans un conteneur 2 Go de RAM.
-#    ``2.9.1+cpu`` n'existe que sur cet index : pip ne peut pas se tromper.
-RUN pip install "torch==2.9.1+cpu" --extra-index-url https://download.pytorch.org/whl/cpu
+# 1. torch + torchvision CPU épinglés sur la wheel CPU-only de l'index officiel.
+#    Sans ce pin, pip prendrait torch 2.13.0 + torchvision 0.28.0 de PyPI —
+#    bundle CUDA ~2 Go, inutile en CPU-only et risqué dans un conteneur 2 Go de RAM.
+#    ``2.9.1+cpu`` / ``0.24.1+cpu`` n'existent que sur cet index : pip ne peut pas
+#    se tromper. La paire est stable : le METADATA du wheel torchvision 0.24.1+cpu
+#    exige EXACTEMENT ``torch==2.9.1``. Sans torchvision, python-doctr (dépendance
+#    dure) ne s'importe pas → ``import cv2`` OK mais OCR = champs vides au runtime.
+RUN pip install "torch==2.9.1+cpu" "torchvision==0.24.1+cpu" --extra-index-url https://download.pytorch.org/whl/cpu
 
 # 2. Reste des dépendances. torch déjà installé → requirements.txt ne le
 #    re-télécharge pas (le --extra-index-url y est conservé sans effet).
