@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { api, SuperResidence, ResetPasswordResult } from "@/lib/api";
+import { api, ApiError, SuperResidence, ResetPasswordResult } from "@/lib/api";
 import { Badge, Button, Toast, PageSkeleton } from "@/components/ui";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 
@@ -117,8 +117,13 @@ export default function SuperAdminPage() {
       setInviteEmail("");
       setInviteFullName("");
       setInviteRole("admin");
-    } catch {
-      setToast({ msg: "Échec de l'envoi de l'invitation", type: "error" });
+    } catch (err) {
+      // Surface le vrai statut/détail API — le toast générique a masqué des
+      // échecs (404 = backend pas à jour, 400 = residence_id manquant, 403 =
+      // rôle, 500 = erreur côté Supabase invite). On affiche maintenant l'info
+      // pour diagnostiquer sans devtools.
+      const detail = err instanceof ApiError ? ` (${err.status})` : "";
+      setToast({ msg: `Échec de l'envoi de l'invitation${detail}`, type: "error" });
     } finally {
       setInviting(false);
     }
