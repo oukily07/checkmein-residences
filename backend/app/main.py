@@ -183,23 +183,26 @@ def _warn_if_supabase_admin_broken() -> None:
 
 @app.on_event("startup")
 async def startup_services():
-    """Pre-load the DocTR model so the first guest doesn't wait 10-30 s
-    for the weights to download and load.  Safe to call even if python-doctr
-    isn't installed — logs a warning and moves on.
+    """Démarre les services de fond.
 
-    The model warm-up runs in a BACKGROUND task, not synchronously: on a
-    fresh Railway box the weight download can take minutes, and doing it
-    before the server accepts connections makes the /health healthcheck
-    time out (300 s) while the deploy is still warming up.  The OCR upload
-    endpoint lazy-loads on first use if the warm-up hasn't finished yet.
+    Le modèle OCR n'est PAS pré-chargé par défaut (``OCR_PREWARM=false``) : sur
+    le conteneur Railway 2 Go, le warm-up en tâche de fond faisait planter le
+    process au démarrage — crash SANS traceback (OOM ou segfault natif pendant
+    le chargement des poids, juste précédé du flood de warnings NNPACK à
+    l'import de torch). L'OCR se charge donc en lazy-load à la première
+    requête d'upload : l'app démarre léger et reste debout ; le premier scan
+    paie le cold start (téléchargement + chargement, ~10-30 s). Réactiver le
+    warm-up via ``OCR_PREWARM=true`` uniquement sur une instance assez en RAM.
 
-    Also starts the Redis pub/sub listener for real-time reception
-    notifications (no-op when REDIS_URL is not configured)."""
+    Le reste : alertes de configuration au démarrage, vérification Supabase
+    Admin (lecture seule, en arrière-plan), et le listener Redis pub/sub pour
+    les notifications en temps réel (no-op si REDIS_URL n'est pas configuré)."""
     _warn_if_frontend_url_bad()
     _warn_if_whatsapp_not_configured()
     _warn_if_resend_not_configured()
     asyncio.create_task(asyncio.to_thread(_warn_if_supabase_admin_broken))
-    asyncio.create_task(asyncio.to_thread(warm_model))
+    if settings.OCR_PREWARM:
+        asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
 
 

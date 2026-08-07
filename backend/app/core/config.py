@@ -97,6 +97,14 @@ class Settings(BaseSettings):
     # CPU pour UNE petite inference (la détection + reconnaissance se battent
     # pour les cœurs et ça ralentit). Cap à 4 : suffisant, sans contention.
     OCR_TORCH_THREADS: int = 4
+    # Pré-charger le modèle OCR au démarrage (tâche de fond) au lieu du
+    # lazy-load à la première requête. DÉSACTIVÉ par défaut : sur le conteneur
+    # Railway 2 Go, ce warm-up faisait planter le process au démarrage (crash
+    # sans traceback — OOM ou segfault natif pendant le chargement des poids,
+    # vu en réel 2026-08-07). Avec le lazy-load, l'app démarre léger et reste
+    # debout ; le premier scan paie le cold start (~10-30 s). Réactiver
+    # (true) uniquement sur une instance avec assez de RAM après torch.
+    OCR_PREWARM: bool = False
 
     # --- Booking link lifetime ---
     # Le lien de réservation expire après cette durée fixe depuis sa création.
