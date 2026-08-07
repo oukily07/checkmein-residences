@@ -13,6 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.rate_limit import limiter
+from app.core.supabase_client import get_supabase_admin
 from app.services.notification_service import start_redis_listener, stop_redis_listener
 from app.services.ocr_service import warm_model
 
@@ -126,6 +127,34 @@ def _warn_if_whatsapp_not_configured() -> None:
         )
 
 
+def _warn_if_supabase_admin_broken() -> None:
+    """Vérifie au démarrage que la clé service-role Supabase permet les
+    opérations Admin (``invite_user_by_email`` etc.).
+
+    Symptôme classique en prod : le dashboard fonctionne (lectures DB) mais
+    INVITER un admin / CRÉER une résidence / réinitialiser un mot de passe
+    échoue en 500 — la clé ``SUPABASE_SERVICE_ROLE_KEY`` sur Railway est
+    alors absente, expirée ou antérieure à une rotation. ``create_client`` ne
+    valide rien à la construction : c'est au premier appel Admin (ici
+    ``list_users``, lecture seule) qu'on voit la 401. Alerte forte, non
+    bloquante, exécutée en arrière-plan pour ne pas retarder /health."""
+    try:
+        users = get_supabase_admin().auth.admin.list_users(page=1, per_page=1)
+        if isinstance(users, list):
+            logging.info("Supabase Admin API OK (%d user(s) visible)", len(users))
+    except Exception as exc:  # noqa: BLE001 — alerte de diagnostic, on ne bloque pas
+        logging.error(
+            "SUPABASE_SERVICE_ROLE_KEY inutilisable (%s: %s). Conséquences : "
+            "« Inviter un admin », « Créer une résidence » et « Reset mot de passe » "
+            "échoueront en 500 sur le dashboard super admin, alors que le reste "
+            "fonctionne (lectures DB). Vérifiez la variable sur Railway (project → "
+            "Variables → SUPABASE_SERVICE_ROLE_KEY) et qu'elle n'a pas expiré "
+            "(rotation des clés du projet Supabase).",
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+
+
 @app.on_event("startup")
 async def startup_services():
     """Pre-load the DocTR model so the first guest doesn't wait 10-30 s
@@ -142,6 +171,7 @@ async def startup_services():
     notifications (no-op when REDIS_URL is not configured)."""
     _warn_if_frontend_url_bad()
     _warn_if_whatsapp_not_configured()
+    asyncio.create_task(asyncio.to_thread(_warn_if_supabase_admin_broken))
     asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
 

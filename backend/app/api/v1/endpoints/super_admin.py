@@ -30,7 +30,7 @@ from app.models.checkin import CheckIn
 from app.models.residence import Residence
 from app.models.room import Room
 from app.models.staff_profile import StaffProfile, StaffRole
-from app.schemas.auth import CurrentUser
+from app.schemas.auth import CurrentUser, StaffInviteRequest
 from app.schemas.super_admin import (
     CreateResidencePayload,
     CreateResidenceResult,
@@ -40,6 +40,7 @@ from app.schemas.super_admin import (
     ToggleServicePayload,
     ToggleServiceResult,
 )
+from app.services import staff_service
 
 router = APIRouter(dependencies=[Depends(require_role(StaffRole.SUPER_ADMIN))])
 
@@ -95,37 +96,31 @@ def create_residence(
     """Create a new residence and invite its first admin in one call.
 
     Mirrors the ``scripts/onboard_residence.py`` logic so you can do the same
-    thing from the super admin dashboard without SSH access."""
+    thing from the super admin dashboard without SSH access.
+
+    L'invitation passe par ``staff_service.invite_staff_member`` (le même
+    service que ``POST /auth/staff/invite``) : il est résilient à l'email déjà
+    enregistré chez Supabase — au lieu de planter sur « User already
+    registered », il rattache le compte existant à la nouvelle résidence."""
     residence = Residence(name=payload.residence_name, is_active=True)
     db.add(residence)
     db.flush()
 
-    supabase = get_supabase_admin()
-    result = supabase.auth.admin.invite_user_by_email(
-        payload.admin_email,
-        {
-            "data": {"full_name": payload.admin_full_name},
-            "redirect_to": f"{settings.FRONTEND_URL}/accept-invite",
-        },
+    profile = staff_service.invite_staff_member(
+        db,
+        residence.id,
+        StaffInviteRequest(
+            email=payload.admin_email,
+            full_name=payload.admin_full_name,
+            role=StaffRole.ADMIN,
+            residence_id=residence.id,
+        ),
     )
-    new_user_id = uuid.UUID(result.user.id)
-
-    profile = StaffProfile(
-        id=new_user_id,
-        residence_id=residence.id,
-        email=payload.admin_email,
-        hashed_password="supabase-auth",
-        full_name=payload.admin_full_name,
-        role=StaffRole.ADMIN,
-        is_active=True,
-    )
-    db.merge(profile)
-    db.commit()
 
     return CreateResidenceResult(
         residence_id=residence.id,
         residence_name=residence.name,
-        admin_user_id=new_user_id,
+        admin_user_id=profile.id,
         admin_email=payload.admin_email,
     )
 
