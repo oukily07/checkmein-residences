@@ -1,7 +1,8 @@
 # CheckMeIn Résidences — État & checklist de déploiement
 
-> Mise à jour le 2026-08-06 — pivot WhatsApp-primary (Infobip), audit latence
-> corrigé et poussé (commit `0c41db5`), page welcome rendue serveur.
+> Mise à jour le 2026-08-07 — **WhatsApp vérifié en RÉEL de bout en bout** :
+> message reçu sur téléphone (template + bouton URL), 157 tests, fix SDK v6
+> poussé (`b9bcbc6`). Bug livraison corrigé : expéditeur SANS le « + » (voir §2).
 
 ---
 
@@ -19,11 +20,11 @@
 | Emails multi-langues fr/en/es/de/ar (lien, rappel, confirmation) | ✅ |
 | `notification_service` → Redis pub/sub (fallback in-process) | ✅ |
 | `BookingUpdateInput` pour PATCH | ✅ |
-| **WhatsApp = canal principal** (Infobip, template Meta) + repli email Resend | ✅ code prêt + template URL-button intégré (2026-08-06) — **reste : 4 secrets + webhooks** (voir §2) |
+| **WhatsApp = canal principal** (Infobip, template Meta) + repli email Resend | ✅ **VÉRIFIÉ EN RÉEL** (2026-08-07) : message reçu sur téléphone, template + bouton URL. Fix SDK v6 (`models`, destinations oneOf, réponse pydantic) + expéditeur sans « + » |
 | Envoi du lien différé en arrière-plan (POST rapide, `delivery_status` posé après) | ✅ |
 | **Audit latence** : auth JOIN+cache 30s, `expire_on_commit=False`, FOR UPDATE partagé, `COUNT(*) OVER()`, index composites 0009, GZip ≥500B | ✅ |
 | Page welcome `/r/[code]` rendue **serveur** (SSR, HTML complet sans JS) | ✅ |
-| Tests backend | ✅ 156 passed |
+| Tests backend | ✅ 157 passed |
 
 ---
 
@@ -54,7 +55,10 @@ FRONTEND_URL=https://www.yourhouseishere.com
 # WhatsApp (Infobip) = CANAL PRINCIPAL — les 4 variables suivantes SONT REQUISES :
 INFOBIP_API_KEY=…              # dashboard Infobip → API key management
 INFOBIP_BASE_URL=…             # région, ex. https://xxxx.api.infobip.com
-INFOBIP_SENDER_ID=…            # n° WhatsApp Business E.164, ex. +2126XXXXXXXX
+INFOBIP_SENDER_ID=…            # n° WhatsApp Business SANS le « + », ex. 212719933300
+#                                # ⚠️ CRITIQUE : avec le « + », Infobip rejette la source
+#                                #   (EC_SOURCE_ADDRESS_IS_BLOCKED) et le message n'est JAMAIS
+#                                #   livré alors que delivery_status = whatsapp_sent (vérifié 2026-08-07).
 INFOBIP_BOOKING_TEMPLATE_NAME=… # nom EXACT du template approuvé Meta
 INFOBIP_BOOKING_URL_BUTTON=true # template = BOUTON URL : corps « {{1}} = nom » +
 #                                #   bouton « Accéder à mon séjour » = https://www.yourhouseishere.com/{{1}}
@@ -101,6 +105,23 @@ npx next build && npx next start
 cd backend && python -m pytest tests/ -q   # 157 passed attendus
 cd frontend && npx tsc --noEmit            # 0 erreur
 ```
+
+---
+
+## 👤 Ajouter un hôte / admin à une résidence (vérifié 2026-08-07)
+
+Le mécanisme existe **déjà et est complet** (backend + UI + script) :
+
+1. **UI super admin** : `/dashboard/super` → bouton « Inviter » sur la carte de la
+   résidence → email + nom + rôle (`admin` = hôte) → l'invité reçoit l'email
+   Supabase, choisit son mot de passe sur `/accept-invite` puis accède au dashboard.
+   - Backend : `POST /auth/staff/invite` (super admin uniquement) →
+     `staff_service.invite_staff_member` (email d'invitation Supabase + ligne
+     `users` avec rôle/residence pré-créée).
+2. **CLI** : `python -m scripts.onboard_residence "Résidences Salamanca" host@email.com "Full Name"`
+   (réutilise la résidence par nom ou `--residence-id`, ou la crée).
+3. **Note produit** : un hôte (`admin`) ne peut PAS inviter de staff — seul le
+   super admin. `Résidences Salamanca` (id `b20f0853-…`) a déjà 2 admins de démo.
 
 ---
 

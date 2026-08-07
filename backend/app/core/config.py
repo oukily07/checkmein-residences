@@ -31,7 +31,9 @@ class Settings(BaseSettings):
     MESSAGING_PROVIDER: str = "infobip"
     INFOBIP_BASE_URL: str | None = None  # e.g. "https://xxxx.api.infobip.com"
     INFOBIP_API_KEY: str | None = None
-    INFOBIP_SENDER_ID: str | None = None  # WhatsApp Business number (E.164 format)
+    INFOBIP_SENDER_ID: str | None = None  # N° WhatsApp Business SANS le « + » (ex. 212719933300).
+    # ⚠️ Avec le « + », Infobip rejette la source (EC_SOURCE_ADDRESS_IS_BLOCKED)
+    #    et le message n'est JAMAIS livré (vérifié en réel 2026-08-06).
     # Template Meta approuvé dans Infobip, corps avec {{1}} = nom du client et
     # {{2}} = lien de réservation. Si le template échoue, un texte contenant
     # l'URL est envoyé à la place (jamais un message sans le lien).
