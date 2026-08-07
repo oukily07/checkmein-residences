@@ -64,10 +64,12 @@ class Settings(BaseSettings):
     # échoue ou si Infobip n'est pas configuré. Obtenir une clé sur
     # https://resend.com
     RESEND_API_KEY: str | None = None
-    # L'email expéditeur DOIT être vérifié dans le dashboard Resend.
-    # En développement, utiliser une adresse vérifiée (par défaut
-    # "onboarding@resend.dev" mais elle n'envoie qu'au propriétaire du compte).
-    RESEND_FROM_EMAIL: str = "noreply@salamanca-habitat.com"
+    # L'email expéditeur DOIT être sur un domaine VÉRIFIÉ dans le dashboard
+    # Resend. Domaine vérifié du client : yourhouseishere.com (utilisé aussi
+    # dans l'intégration Supabase). NE PAS retomber sur un domaine placeholder
+    # (salamanca-habitat.com, votre-domaine.com) : Resend rejette l'envoi et
+    # l'email ne part JAMAIS.
+    RESEND_FROM_EMAIL: str = "no-reply@yourhouseishere.com"
     RESEND_FROM_NAME: str = "Résidences Salamanca"
 
     # --- Rate limiting (public, unauthenticated guest endpoints) ---

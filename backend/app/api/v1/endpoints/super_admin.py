@@ -16,8 +16,11 @@ Available operations:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -41,6 +44,7 @@ from app.schemas.super_admin import (
     ToggleServiceResult,
 )
 from app.services import staff_service
+from app.services.email_service import EmailError, extract_action_link, send_admin_reset_password_email
 
 router = APIRouter(dependencies=[Depends(require_role(StaffRole.SUPER_ADMIN))])
 
@@ -107,7 +111,7 @@ def create_residence(
     db.flush()
 
     try:
-        profile = staff_service.invite_staff_member(
+        outcome = staff_service.invite_staff_member(
             db,
             residence.id,
             StaffInviteRequest(
@@ -128,8 +132,10 @@ def create_residence(
     return CreateResidenceResult(
         residence_id=residence.id,
         residence_name=residence.name,
-        admin_user_id=profile.id,
+        admin_user_id=outcome.profile.id,
         admin_email=payload.admin_email,
+        email_sent=outcome.email_sent,
+        email_note=outcome.note,
     )
 
 
@@ -185,9 +191,11 @@ def reset_residence_admin_password(
     """Send a password-recovery email to every active admin of the
     given residence.
 
-    Uses Supabase Auth's ``generate_link(type='recovery', ...)`` which
-    sends a standard "reset your password" email. The admin clicks the
-    link, enters a new password, and can log in again.
+    Uses Supabase ``generate_link(type='recovery', ...)`` to build the reset
+    link, then sends a BRANDED email via Resend. IMPORTANT : l'Admin API
+    ``generate_link`` ne fait PAS partir d'email Supabase (source GoTrue
+    ``internal/api/mail.go``) — sans cet envoi Resend, le reset ne faisait
+    RIEN (bug silencieux, corrigé ici).
 
     If an admin's email is unreachable, a super admin can also use the
     Supabase Dashboard directly (Authentication → Users → the user →
@@ -233,19 +241,33 @@ def reset_residence_admin_password(
             )
             continue
 
-        # Generate a recovery link (email is sent by Supabase automatically).
-        # NOTE : la signature gotrue exige un dict (pas d'arguments type=/email=)
-        # et redirect_to est requis — sinon le lien retombe sur la racine du site
-        # et la page /reset-password n'est jamais atteinte.
+        # Génère le lien de récupération puis envoie un email BRANDÉ via Resend.
+        # L'Admin API generate_link ne fait PAS partir d'email Supabase — c'est
+        # cet envoi Resend qui est l'email réel du reset. NOTE : la signature
+        # gotrue exige un dict et redirect_to est requis — sinon le lien retombe
+        # sur la racine du site et /reset-password n'est jamais atteint.
         try:
-            supabase.auth.admin.generate_link(
+            result = supabase.auth.admin.generate_link(
                 {
                     "type": "recovery",
                     "email": email,
                     "options": {"redirect_to": f"{settings.FRONTEND_URL}/reset-password"},
                 }
             )
+            reset_url = extract_action_link(result)
+            if not reset_url:
+                results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=False))
+                continue
+            send_admin_reset_password_email(
+                to_email=email,
+                reset_url=reset_url,
+                full_name=admin.full_name,
+                residence_name=residence.name,
+            )
             results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=True))
+        except EmailError as exc:
+            logger.error("Email de reset pour %s ÉCHOUÉ (aucun email Supabase ne compense) : %s", email, exc)
+            results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=False))
         except Exception:
             results.append(ResetPasswordResult(user_id=admin.id, email=email, email_sent=False))
 

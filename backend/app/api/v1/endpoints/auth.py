@@ -6,7 +6,7 @@ from app.api.deps import get_current_user, require_role
 from app.core.supabase_client import SupabaseConfigError
 from app.db.session import get_db
 from app.models.staff_profile import StaffProfile, StaffRole
-from app.schemas.auth import CurrentUser, StaffInviteRequest
+from app.schemas.auth import CurrentUser, InviteResult, StaffInviteRequest
 from app.services import staff_service
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,7 @@ def get_me(current_user: CurrentUser = Depends(get_current_user)):
     return current_user
 
 
-@router.post("/staff/invite", response_model=CurrentUser)
+@router.post("/staff/invite", response_model=InviteResult)
 def invite_staff(
     payload: StaffInviteRequest,
     _super=Depends(require_role(StaffRole.SUPER_ADMIN)),
@@ -32,17 +32,28 @@ def invite_staff(
     équipe ; seul le panneau super admin (backend) peut inviter, et doit
     viser explicitement une résidence (``payload.residence_id``). Un host
     qui tenterait cet appel obtient 403.
+
+    La réponse expose ``email_sent`` : l'email brandé n'est PAS envoyé si la
+    config Resend est invalide (ou si le compte est déjà actif) — le frontend
+    doit le montrer, pas prétendre que l'invitation est partie.
     """
     if not payload.residence_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="residence_id is required for a super-admin invite")
     try:
-        profile = staff_service.invite_staff_member(db, payload.residence_id, payload)
+        outcome = staff_service.invite_staff_member(db, payload.residence_id, payload)
     except SupabaseConfigError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
-    return CurrentUser(id=profile.id, email=payload.email, role=profile.role, residence_id=profile.residence_id)
+    return InviteResult(
+        id=outcome.profile.id,
+        email=payload.email,
+        role=outcome.profile.role,
+        residence_id=outcome.profile.residence_id,
+        email_sent=outcome.email_sent,
+        note=outcome.note,
+    )
 
 
 @router.get("/staff", response_model=list[CurrentUser])

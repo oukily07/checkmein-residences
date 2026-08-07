@@ -60,6 +60,18 @@ export interface CurrentUser {
   residence_id: string | null;
 }
 
+// Réponse d'une invitation admin/staff — email_sent dit la VÉRITÉ sur
+// l'envoi de l'email brandé (faux si config Resend invalide ou compte déjà
+// actif). Le dashboard doit l'afficher, pas prétendre que l'invitation est partie.
+export interface InviteResult {
+  id: string;
+  email: string;
+  role: "super_admin" | "admin" | "staff";
+  residence_id: string | null;
+  email_sent: boolean;
+  note: string | null;
+}
+
 // --- Appartement (anciennement Room) ---
 export interface Apartment {
   id: string;
@@ -292,6 +304,8 @@ export interface CreateResidenceResult {
   residence_name: string;
   admin_user_id: string;
   admin_email: string;
+  email_sent: boolean;
+  email_note: string | null;
 }
 
 export interface ResetPasswordResult {
@@ -487,7 +501,8 @@ export const api = {
     request<ResetPasswordResult[]>(`/super/residences/${residenceId}/reset-password`, { method: "POST" }, true),
 
   // Inviter un admin/staff sur une résidence EXISTANTE (super admin only) —
-  // envoie l'email Supabase dont le lien mène à /accept-invite.
+  // email brandé Resend (lien /accept-invite). La réponse expose email_sent :
+  // si faux, l'email n'est PAS parti (config Resend / compte déjà actif).
   inviteStaff: (payload: { email: string; full_name: string; role: "admin" | "staff"; residence_id: string }) =>
-    request<CurrentUser>(`/auth/staff/invite`, { method: "POST", body: JSON.stringify(payload) }, true),
+    request<InviteResult>(`/auth/staff/invite`, { method: "POST", body: JSON.stringify(payload) }, true),
 };

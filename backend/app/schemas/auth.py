@@ -16,6 +16,22 @@ class CurrentUser(BaseModel):
     residence_is_active: bool | None = None
 
 
+class InviteResult(BaseModel):
+    """Réponse d'une invitation admin/staff.
+
+    ``email_sent`` dit la VÉRITÉ sur l'envoi de l'email brandé : un compte
+    peut être créé/rattaché alors que l'email n'est pas parti (config Resend
+    manquante/incorrecte, ou compte déjà actif). ``note`` porte le détail
+    actionnable que le frontend affiche.
+    """
+    id: uuid.UUID
+    email: str
+    role: StaffRole
+    residence_id: uuid.UUID | None
+    email_sent: bool
+    note: str | None = None
+
+
 class StaffInviteRequest(BaseModel):
     """Super admin invites a staff member / residence admin by email.
     Backend calls Supabase Auth Admin API to send the invite, then creates

@@ -46,6 +46,10 @@ class CreateResidenceResult(BaseModel):
     residence_name: str
     admin_user_id: UUID
     admin_email: str
+    # Vrai si l'email d'invitation brandé est parti ; faux sinon (note =
+    # raison : config Resend manquante/incorrecte, ou compte déjà actif).
+    email_sent: bool
+    email_note: str | None = None
 
 
 class ResetPasswordResult(BaseModel):

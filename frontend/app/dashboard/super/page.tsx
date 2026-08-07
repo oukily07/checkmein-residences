@@ -97,12 +97,21 @@ export default function SuperAdminPage() {
     if (!createName.trim() || !createEmail.trim() || !createFullName.trim()) return;
     setCreating(true);
     try {
-      await api.createResidenceWithAdmin({
+      const res = await api.createResidenceWithAdmin({
         residence_name: createName.trim(),
         admin_email: createEmail.trim(),
         admin_full_name: createFullName.trim(),
       });
-      setToast({ msg: `Résidence "${createName}" créée — invitation envoyée à ${createEmail}`, type: "success" });
+      if (res.email_sent) {
+        setToast({ msg: `Résidence "${createName}" créée — invitation envoyée à ${createEmail}`, type: "success" });
+      } else {
+        // L'email n'est PAS parti (config Resend invalide ou compte déjà actif) :
+        // on ne prétend pas que l'invitation est envoyée.
+        setToast({
+          msg: `Résidence créée mais ⚠️ ${res.email_note ?? "l'email d'invitation a échoué"}`,
+          type: "error",
+        });
+      }
       setShowCreate(false);
       setCreateName("");
       setCreateEmail("");
@@ -120,13 +129,22 @@ export default function SuperAdminPage() {
     if (!invitingResidence || !inviteEmail.trim() || !inviteFullName.trim()) return;
     setInviting(true);
     try {
-      await api.inviteStaff({
+      const res = await api.inviteStaff({
         email: inviteEmail.trim(),
         full_name: inviteFullName.trim(),
         role: inviteRole,
         residence_id: invitingResidence.id,
       });
-      setToast({ msg: `Invitation envoyée à ${inviteEmail.trim()} (${invitingResidence.name})`, type: "success" });
+      if (res.email_sent) {
+        setToast({ msg: `Invitation envoyée à ${inviteEmail.trim()} (${invitingResidence.name})`, type: "success" });
+      } else {
+        // email_sent=false : l'email n'est PAS parti (config Resend invalide ou
+        // compte déjà actif). Le compte est rattaché, mais on affiche la vérité.
+        setToast({
+          msg: `Invitation enregistrée mais ⚠️ ${res.note ?? "l'email n'a pas pu être envoyé"}`,
+          type: "error",
+        });
+      }
       setInvitingResidence(null);
       setInviteEmail("");
       setInviteFullName("");

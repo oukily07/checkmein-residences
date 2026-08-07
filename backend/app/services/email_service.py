@@ -5,7 +5,7 @@ rappels de check-out quand le canal principal WhatsApp/Infobip échoue ou
 n'est pas configuré (voir booking_service._send_booking_link).
 Environnement requis :
   RESEND_API_KEY=<re_xxxx>   # clé API Resend (https://resend.com)
-  RESEND_FROM_EMAIL=noreply@votre-domaine.com  # expéditeur vérifié
+  RESEND_FROM_EMAIL=no-reply@yourhouseishere.com  # domaine VÉRIFIÉ dans Resend
 
 Tous les templates sont localisés (fr/en/es/de/ar). Chaque fonction d'envoi
 accepte un paramètre ``lang`` — None retombe sur le français (langue par
@@ -14,7 +14,7 @@ défaut, cf. brief client).
 
 import html
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from app.core.config import settings
 
@@ -240,6 +240,43 @@ EMAIL_I18N: dict[str, dict[str, str]] = {
         "es": "Staff — solo lectura",
         "de": "Mitarbeiter — nur Lesen",
         "ar": "موظف — قراءة فقط",
+    },
+
+    # ── Email réinitialisation mot de passe admin ──
+    "subject_admin_reset": {
+        "fr": "Réinitialisation de votre mot de passe",
+        "en": "Reset your password",
+        "es": "Restablezca su contraseña",
+        "de": "Passwort zurücksetzen",
+        "ar": "إعادة تعيين كلمة المرور",
+    },
+    "admin_reset_intro": {
+        "fr": "Une réinitialisation de mot de passe a été demandée pour votre compte admin sur la plateforme CheckMeIn Résidences.",
+        "en": "A password reset was requested for your admin account on the CheckMeIn Résidences platform.",
+        "es": "Se solicitó un restablecimiento de contraseña para su cuenta de administrador en la plataforma CheckMeIn Résidences.",
+        "de": "Für Ihr Administratorkonto auf der Plattform CheckMeIn Résidences wurde ein Passwort-Reset angefordert.",
+        "ar": "تم طلب إعادة تعيين كلمة المرور لحساب المسؤول الخاص بك على منصة CheckMeIn Résidences.",
+    },
+    "admin_reset_cta": {
+        "fr": "Réinitialiser mon mot de passe",
+        "en": "Reset my password",
+        "es": "Restablecer mi contraseña",
+        "de": "Passwort zurücksetzen",
+        "ar": "إعادة تعيين كلمة المرور",
+    },
+    "admin_reset_fallback": {
+        "fr": "Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :",
+        "en": "If the button doesn't work, copy this link into your browser:",
+        "es": "Si el botón no funciona, copie este enlace en su navegador:",
+        "de": "Wenn der Button nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:",
+        "ar": "إذا لم يعمل الزر، انسخ هذا الرابط في متصفحك:",
+    },
+    "admin_reset_ignore": {
+        "fr": "Si vous n'avez pas demandé cette réinitialisation, vous pouvez ignorer cet email.",
+        "en": "If you didn't request this reset, you can ignore this email.",
+        "es": "Si no solicitó este restablecimiento, puede ignorar este correo.",
+        "de": "Wenn Sie diesen Reset nicht angefordert haben, ignorieren Sie diese E-Mail.",
+        "ar": "إذا لم تطلب إعادة التعيين هذه، يمكنك تجاهل هذا البريد.",
     },
 
     # ── Email rappel check-out ──
@@ -518,6 +555,48 @@ def send_admin_invitation_email(
     return _send_via_resend(to_email, subject, html)
 
 
+def send_admin_reset_password_email(
+    to_email: str,
+    reset_url: str,
+    full_name: str,
+    residence_name: str,
+    lang: Optional[str] = None,
+) -> dict:
+    """Envoie l'email BRANDÉ de réinitialisation de mot de passe via Resend.
+
+    Le lien vient de Supabase ``generate_link(type='recovery')`` — qui, comme
+    ``generate_link(type='invite')``, ne fait PAS partir d'email : on doit
+    l'envoyer nous-mêmes. Sans cet envoi, le « Reset mot de passe » du panneau
+    super admin ne fait rien (bug silencieux, corrigé ici).
+
+    Returns:
+        Dictionnaire avec "message_id" en cas de succès.
+
+    Raises:
+        EmailError: Si l'envoi échoue.
+    """
+    if not settings.RESEND_API_KEY:
+        raise EmailError("RESEND_API_KEY n'est pas configuré")
+
+    greeting = _tr(lang, "greeting", name=full_name) if full_name else _tr(lang, "greeting_generic")
+    subject = _tr(lang, "subject_admin_reset")
+
+    html = _build_admin_invite_html(
+        greeting=greeting,
+        residence_name=residence_name,
+        invite_url=reset_url,
+        role_label="",
+        lang=lang,
+        intro_key="admin_reset_intro",
+        cta_key="admin_reset_cta",
+        fallback_key="admin_reset_fallback",
+        ignore_key="admin_reset_ignore",
+        show_role_card=False,
+    )
+
+    return _send_via_resend(to_email, subject, html)
+
+
 def send_checkout_reminder_email(
     to_email: str,
     guest_name: Optional[str] = None,
@@ -560,18 +639,44 @@ def send_checkout_reminder_email(
     return _send_via_resend(to_email, subject, html)
 
 
+def extract_action_link(result: Any) -> str | None:
+    """Extrait le lien d'action (invitation/réinitialisation) de la réponse
+    Supabase ``generate_link``.
+
+    La structure varie selon les versions du SDK :
+    - dict avec "properties" → {"properties": {"action_link": "..."}}
+    - objet avec ``.properties.action_link``
+    - objet avec ``.user`` et ``.properties``
+
+    IMPORTANT : ``generate_link`` (Admin API) ne fait PAS partir d'email —
+    le lien est renvoyé pour que NOUS l'envoyions (source GoTrue
+    ``internal/api/mail.go`` : le handler ne fait que générer le lien).
+    """
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        return (result.get("properties") or {}).get("action_link")
+    if hasattr(result, "properties"):
+        props = result.properties
+        if isinstance(props, dict):
+            return props.get("action_link")
+        return getattr(props, "action_link", None)
+    return None
+
+
 def _send_via_resend(to_email: str, subject: str, html: str) -> dict:
     """Envoie un email via l'API Resend."""
-    # Anti-échec-obscur / anti-spam : les domaines placeholder par défaut
-    # (salamanca-habitat.com = ancien défaut non vérifié, votre-domaine.com =
-    # exemple du docstring) font échouer Resend silencieusement ou partent d'un
-    # mauvais domaine. Refuser AVANT l'envoi, avec un message d'action clair.
+    # Anti-échec-obscur : les domaines placeholder (salamanca-habitat.com =
+    # ancien défaut non vérifié, votre-domaine.com = exemple du docstring) font
+    # échouer Resend silencieusement ou partent d'un mauvais domaine. Refuser
+    # AVANT l'envoi, avec un message d'action clair.
     _from_domain = settings.RESEND_FROM_EMAIL.rsplit("@", 1)[-1].lower()
     if _from_domain in ("salamanca-habitat.com", "votre-domaine.com"):
         raise EmailError(
             f"RESEND_FROM_EMAIL pointe vers un domaine non vérifié "
             f"({settings.RESEND_FROM_EMAIL}). Définissez "
-            "RESEND_FROM_EMAIL=noreply@yourhouseishere.com sur Railway."
+            "RESEND_FROM_EMAIL=no-reply@yourhouseishere.com sur Railway "
+            "(domaine VÉRIFIÉ dans le dashboard Resend)."
         )
     try:
         import resend  # noqa: PLC0415
@@ -609,11 +714,41 @@ def _build_admin_invite_html(
     invite_url: str,
     role_label: str,
     lang: Optional[str] = None,
+    intro_key: str = "admin_invite_intro",
+    cta_key: str = "admin_invite_cta",
+    fallback_key: str = "admin_invite_fallback",
+    ignore_key: str = "admin_invite_ignore",
+    show_role_card: bool = True,
 ) -> str:
-    """Construit le HTML de l'email d'invitation admin / staff."""
+    """Construit le HTML d'un email d'action admin (invitation OU reset).
+
+    Les clés i18n sont paramétrables : l'invitation utilise ``admin_invite_*``,
+    la réinitialisation ``admin_reset_*``. La carte résidence/rôle n'est
+    affichée que pour l'invitation (``show_role_card``).
+    """
     safe_residence_name = _esc(residence_name) or "Résidences Salamanca"
     safe_invite_url = _esc(invite_url)
     safe_role_label = _esc(role_label)
+
+    role_card = ""
+    if show_role_card:
+        role_card = f"""
+                            <!-- Info card -->
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;margin:24px 0;">
+                                <tr>
+                                    <td style="padding:20px;">
+                                        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                                            <tr>
+                                                <td width="32" valign="top" style="font-size:18px;color:#b8a478;">🏠</td>
+                                                <td style="font-size:14px;line-height:1.5;color:#555;">
+                                                    <strong style="color:#333;">{_tr(lang, 'admin_invite_residence', residence=safe_residence_name)}</strong><br>
+                                                    {_tr(lang, 'admin_invite_role', role=safe_role_label)}
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </table>"""
 
     return f"""<!DOCTYPE html>
 <html {_html_lang_attrs(lang)}>
@@ -636,25 +771,10 @@ def _build_admin_invite_html(
                                 {greeting}
                             </p>
                             <p style="font-size:15px;line-height:1.5;color:#555;">
-                                {_tr(lang, 'admin_invite_intro')}
+                                {_tr(lang, intro_key)}
                             </p>
 
-                            <!-- Info card -->
-                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;margin:24px 0;">
-                                <tr>
-                                    <td style="padding:20px;">
-                                        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                                            <tr>
-                                                <td width="32" valign="top" style="font-size:18px;color:#b8a478;">🏠</td>
-                                                <td style="font-size:14px;line-height:1.5;color:#555;">
-                                                    <strong style="color:#333;">{_tr(lang, 'admin_invite_residence', residence=safe_residence_name)}</strong><br>
-                                                    {_tr(lang, 'admin_invite_role', role=safe_role_label)}
-                                                </td>
-                                            </tr>
-                                        </table>
-                                    </td>
-                                </tr>
-                            </table>
+                            {role_card}
 
                             <!-- CTA button -->
                             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;">
@@ -663,14 +783,14 @@ def _build_admin_invite_html(
                                         <a href="{safe_invite_url}"
                                            style="display:inline-block;background:#b8a478;color:#ffffff;text-decoration:none;
                                                   font-size:16px;font-weight:500;padding:14px 36px;border-radius:10px;">
-                                            {_tr(lang, 'admin_invite_cta')}
+                                            {_tr(lang, cta_key)}
                                         </a>
                                     </td>
                                 </tr>
                             </table>
 
                             <p style="font-size:14px;line-height:1.5;color:#999;text-align:center;">
-                                {_tr(lang, 'admin_invite_fallback')}
+                                {_tr(lang, fallback_key)}
                                 <br>
                                 <a href="{safe_invite_url}" style="color:#b8a478;word-break:break-all;font-size:13px;">{safe_invite_url}</a>
                             </p>
@@ -680,7 +800,7 @@ def _build_admin_invite_html(
                             <p style="margin:0;font-size:12px;line-height:1.5;color:#bbb;text-align:center;">
                                 {BRAND_LINE}
                                 <br>
-                                {_tr(lang, 'admin_invite_ignore')}
+                                {_tr(lang, ignore_key)}
                             </p>
                         </td>
                     </tr>

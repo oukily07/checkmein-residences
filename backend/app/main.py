@@ -127,6 +127,32 @@ def _warn_if_whatsapp_not_configured() -> None:
         )
 
 
+def _warn_if_resend_not_configured() -> None:
+    """Alerte au démarrage si le service email Resend ne peut pas partir.
+
+    Sans RESEND_API_KEY, ou avec un RESEND_FROM_EMAIL sur un domaine non
+    vérifié, les emails d'invitation admin, de reset de mot de passe et de
+    réservation (repli) ne partent JAMAIS — alors que le frontend affiche
+    « envoyé ». Alerte forte, non bloquante.
+    """
+    if not settings.RESEND_API_KEY:
+        logging.error(
+            "RESEND_API_KEY manquante : aucun email (invitation admin, reset "
+            "mot de passe, repli réservation) ne partira. Ajoutez "
+            "RESEND_API_KEY=<re_...> dans Railway → Variables."
+        )
+        return
+    _from_domain = settings.RESEND_FROM_EMAIL.rsplit("@", 1)[-1].lower()
+    if _from_domain in ("salamanca-habitat.com", "votre-domaine.com", "resend.dev"):
+        logging.error(
+            "RESEND_FROM_EMAIL pointe vers un domaine non vérifié (%s) : "
+            "Resend rejette TOUS les emails. Définissez "
+            "RESEND_FROM_EMAIL=no-reply@yourhouseishere.com (domaine VÉRIFIÉ "
+            "dans le dashboard Resend) sur Railway.",
+            settings.RESEND_FROM_EMAIL,
+        )
+
+
 def _warn_if_supabase_admin_broken() -> None:
     """Vérifie au démarrage que la clé service-role Supabase permet les
     opérations Admin (``invite_user_by_email`` etc.).
@@ -171,6 +197,7 @@ async def startup_services():
     notifications (no-op when REDIS_URL is not configured)."""
     _warn_if_frontend_url_bad()
     _warn_if_whatsapp_not_configured()
+    _warn_if_resend_not_configured()
     asyncio.create_task(asyncio.to_thread(_warn_if_supabase_admin_broken))
     asyncio.create_task(asyncio.to_thread(warm_model))
     await start_redis_listener()
