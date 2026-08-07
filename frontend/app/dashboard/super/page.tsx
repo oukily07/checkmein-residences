@@ -7,6 +7,20 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 
 type ToastType = "success" | "error";
 
+/** Extrait le champ `detail` d'une erreur API FastAPI (ou le statut en repli)
+ * pour un toast lisible sans devtools. Ex. :
+ *   {"detail": "SUPABASE_SERVICE_ROLE_KEY manquante sur Railway..."} */
+function apiErrorMessage(err: unknown): string {
+  if (!(err instanceof ApiError)) return "erreur inconnue";
+  try {
+    const body = JSON.parse(err.message.slice(err.message.indexOf(": ") + 2));
+    if (body?.detail) return String(body.detail);
+  } catch {
+    /* le corps n'est pas du JSON — on retombe sur le statut */
+  }
+  return `HTTP ${err.status}`;
+}
+
 export default function SuperAdminPage() {
   const { locale } = useI18n();
   const [residences, setResidences] = useState<SuperResidence[]>([]);
@@ -94,8 +108,8 @@ export default function SuperAdminPage() {
       setCreateEmail("");
       setCreateFullName("");
       load();
-    } catch {
-      setToast({ msg: "Échec de la création de la résidence", type: "error" });
+    } catch (err) {
+      setToast({ msg: `Échec de la création de la résidence — ${apiErrorMessage(err)}`, type: "error" });
     } finally {
       setCreating(false);
     }
@@ -120,10 +134,9 @@ export default function SuperAdminPage() {
     } catch (err) {
       // Surface le vrai statut/détail API — le toast générique a masqué des
       // échecs (404 = backend pas à jour, 400 = residence_id manquant, 403 =
-      // rôle, 500 = erreur côté Supabase invite). On affiche maintenant l'info
-      // pour diagnostiquer sans devtools.
-      const detail = err instanceof ApiError ? ` (${err.status})` : "";
-      setToast({ msg: `Échec de l'envoi de l'invitation${detail}`, type: "error" });
+      // rôle, 500 = clé Supabase service-role cassée). On affiche maintenant
+      // le détail exact pour diagnostiquer sans devtools.
+      setToast({ msg: `Échec de l'envoi de l'invitation — ${apiErrorMessage(err)}`, type: "error" });
     } finally {
       setInviting(false);
     }

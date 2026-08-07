@@ -177,6 +177,71 @@ EMAIL_I18N: dict[str, dict[str, str]] = {
         "ar": "إذا لم تقم بالحجز، يمكنك تجاهل هذا البريد.",
     },
 
+    # ── Email invitation admin/hôte ──
+    "subject_admin_invite": {
+        "fr": "Invitation à gérer votre résidence",
+        "en": "Invitation to manage your residence",
+        "es": "Invitación para gestionar su residencia",
+        "de": "Einladung zur Verwaltung Ihrer Residenz",
+        "ar": "دعوة لإدارة إقامتك",
+    },
+    "admin_invite_intro": {
+        "fr": "Vous avez été invité à administrer une résidence sur la plateforme CheckMeIn Résidences.",
+        "en": "You have been invited to administer a residence on the CheckMeIn Résidences platform.",
+        "es": "Ha sido invitado a administrar una residencia en la plataforma CheckMeIn Résidences.",
+        "de": "Sie wurden eingeladen, eine Residenz auf der Plattform CheckMeIn Résidences zu verwalten.",
+        "ar": "لقد تمت دعوتك لإدارة إقامة على منصة CheckMeIn Résidences.",
+    },
+    "admin_invite_residence": {
+        "fr": "Résidence : {residence}",
+        "en": "Residence: {residence}",
+        "es": "Residencia: {residence}",
+        "de": "Residenz: {residence}",
+        "ar": "الإقامة: {residence}",
+    },
+    "admin_invite_role": {
+        "fr": "Votre rôle : {role}",
+        "en": "Your role: {role}",
+        "es": "Su función: {role}",
+        "de": "Ihre Rolle: {role}",
+        "ar": "دورك: {role}",
+    },
+    "admin_invite_cta": {
+        "fr": "Activer mon compte",
+        "en": "Activate my account",
+        "es": "Activar mi cuenta",
+        "de": "Mein Konto aktivieren",
+        "ar": "تفعيل حسابي",
+    },
+    "admin_invite_fallback": {
+        "fr": "Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :",
+        "en": "If the button doesn't work, copy this link into your browser:",
+        "es": "Si el botón no funciona, copie este enlace en su navegador:",
+        "de": "Wenn der Button nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:",
+        "ar": "إذا لم يعمل الزر، انسخ هذا الرابط في متصفحك:",
+    },
+    "admin_invite_ignore": {
+        "fr": "Si vous n'attendiez pas cette invitation, ignorez cet email.",
+        "en": "If you weren't expecting this invitation, you can ignore this email.",
+        "es": "Si no esperaba esta invitación, ignore este correo.",
+        "de": "Wenn Sie diese Einladung nicht erwartet haben, ignorieren Sie diese E-Mail.",
+        "ar": "إذا لم تكن تتوقع هذه الدعوة، يمكنك تجاهل هذا البريد.",
+    },
+    "admin_invite_role_admin": {
+        "fr": "Admin — gestion complète",
+        "en": "Admin — full management",
+        "es": "Admin — gestión completa",
+        "de": "Admin — volle Verwaltung",
+        "ar": "مدير — إدارة كاملة",
+    },
+    "admin_invite_role_staff": {
+        "fr": "Staff — consultation seule",
+        "en": "Staff — read only",
+        "es": "Staff — solo lectura",
+        "de": "Mitarbeiter — nur Lesen",
+        "ar": "موظف — قراءة فقط",
+    },
+
     # ── Email rappel check-out ──
     "subject_reminder": {
         "fr": "Rappel : votre check-out est demain",
@@ -405,6 +470,54 @@ def send_booking_link_email(
     return _send_via_resend(to_email, subject, html)
 
 
+def send_admin_invitation_email(
+    to_email: str,
+    invite_url: str,
+    full_name: str,
+    residence_name: str,
+    role: str = "admin",
+    lang: Optional[str] = None,
+) -> dict:
+    """Envoie l'email d'invitation à un admin / staff pour créer son compte.
+
+    Ce service utilise Resend (notre prestataire email) — contrairement à
+    l'ancien flux qui passait par ``invite_user_by_email`` de Supabase Auth
+    (template générique, pas d'SMTP configuré, livrabilité limitée). On
+    génère le lien via Supabase ``generate_link(type='invite')`` puis on
+    envoie un email BRANDÉ via Resend.
+
+    Args:
+        to_email: Adresse email du destinataire.
+        invite_url: Lien d'invitation Supabase (généré par generate_link).
+        full_name: Nom complet de l'invité.
+        residence_name: Nom de la résidence.
+        role: "admin" ou "staff".
+        lang: Langue de l'email — None → français.
+
+    Returns:
+        Dictionnaire avec "message_id" en cas de succès.
+
+    Raises:
+        EmailError: Si l'envoi échoue.
+    """
+    if not settings.RESEND_API_KEY:
+        raise EmailError("RESEND_API_KEY n'est pas configuré")
+
+    greeting = _tr(lang, "greeting", name=full_name) if full_name else _tr(lang, "greeting_generic")
+    role_label = _tr(lang, "admin_invite_role_admin") if role == "admin" else _tr(lang, "admin_invite_role_staff")
+    subject = _tr(lang, "subject_admin_invite")
+
+    html = _build_admin_invite_html(
+        greeting=greeting,
+        residence_name=residence_name,
+        invite_url=invite_url,
+        role_label=role_label,
+        lang=lang,
+    )
+
+    return _send_via_resend(to_email, subject, html)
+
+
 def send_checkout_reminder_email(
     to_email: str,
     guest_name: Optional[str] = None,
@@ -488,6 +601,95 @@ def _send_via_resend(to_email: str, subject: str, html: str) -> dict:
     except Exception as e:
         logger.error("Failed to send email to %s: %s", to_email, e)
         raise EmailError(f"Échec de l'envoi email : {e}") from e
+
+
+def _build_admin_invite_html(
+    greeting: str,
+    residence_name: str,
+    invite_url: str,
+    role_label: str,
+    lang: Optional[str] = None,
+) -> str:
+    """Construit le HTML de l'email d'invitation admin / staff."""
+    safe_residence_name = _esc(residence_name) or "Résidences Salamanca"
+    safe_invite_url = _esc(invite_url)
+    safe_role_label = _esc(role_label)
+
+    return f"""<!DOCTYPE html>
+<html {_html_lang_attrs(lang)}>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+</head>
+<body style="margin:0;padding:0;background:#f0eeeb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0eeeb;">
+        <tr>
+            <td align="center" style="padding:40px 16px;">
+                <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:16px;box-shadow:0 2px 12px rgba(0,0,0,0.06);">
+                    <tr>
+                        <td style="padding:40px 32px 32px;">
+                            <h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:#1a1a1a;">
+                                {safe_residence_name}
+                            </h1>
+
+                            <p style="font-size:16px;line-height:1.5;color:#555;">
+                                {greeting}
+                            </p>
+                            <p style="font-size:15px;line-height:1.5;color:#555;">
+                                {_tr(lang, 'admin_invite_intro')}
+                            </p>
+
+                            <!-- Info card -->
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f6f3;border-radius:12px;margin:24px 0;">
+                                <tr>
+                                    <td style="padding:20px;">
+                                        <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                                            <tr>
+                                                <td width="32" valign="top" style="font-size:18px;color:#b8a478;">🏠</td>
+                                                <td style="font-size:14px;line-height:1.5;color:#555;">
+                                                    <strong style="color:#333;">{_tr(lang, 'admin_invite_residence', residence=safe_residence_name)}</strong><br>
+                                                    {_tr(lang, 'admin_invite_role', role=safe_role_label)}
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </table>
+
+                            <!-- CTA button -->
+                            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;">
+                                <tr>
+                                    <td align="center">
+                                        <a href="{safe_invite_url}"
+                                           style="display:inline-block;background:#b8a478;color:#ffffff;text-decoration:none;
+                                                  font-size:16px;font-weight:500;padding:14px 36px;border-radius:10px;">
+                                            {_tr(lang, 'admin_invite_cta')}
+                                        </a>
+                                    </td>
+                                </tr>
+                            </table>
+
+                            <p style="font-size:14px;line-height:1.5;color:#999;text-align:center;">
+                                {_tr(lang, 'admin_invite_fallback')}
+                                <br>
+                                <a href="{safe_invite_url}" style="color:#b8a478;word-break:break-all;font-size:13px;">{safe_invite_url}</a>
+                            </p>
+
+                            <hr style="border:none;border-top:1px solid #e8e6e1;margin:28px 0 20px;">
+
+                            <p style="margin:0;font-size:12px;line-height:1.5;color:#bbb;text-align:center;">
+                                {BRAND_LINE}
+                                <br>
+                                {_tr(lang, 'admin_invite_ignore')}
+                            </p>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>"""
 
 
 def _build_html_email(

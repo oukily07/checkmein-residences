@@ -3,6 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import get_current_user, require_role
+from app.core.supabase_client import SupabaseConfigError
 from app.db.session import get_db
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.auth import CurrentUser, StaffInviteRequest
@@ -34,7 +35,13 @@ def invite_staff(
     """
     if not payload.residence_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="residence_id is required for a super-admin invite")
-    profile = staff_service.invite_staff_member(db, payload.residence_id, payload)
+    try:
+        profile = staff_service.invite_staff_member(db, payload.residence_id, payload)
+    except SupabaseConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
     return CurrentUser(id=profile.id, email=payload.email, role=profile.role, residence_id=profile.residence_id)
 
 

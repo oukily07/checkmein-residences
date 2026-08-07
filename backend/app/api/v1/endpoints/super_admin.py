@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import clear_profile_cache, get_current_user, require_role
 from app.core.config import settings
-from app.core.supabase_client import get_supabase_admin
+from app.core.supabase_client import SupabaseConfigError, get_supabase_admin
 from app.db.session import get_db
 from app.models.checkin import CheckIn
 from app.models.residence import Residence
@@ -106,16 +106,24 @@ def create_residence(
     db.add(residence)
     db.flush()
 
-    profile = staff_service.invite_staff_member(
-        db,
-        residence.id,
-        StaffInviteRequest(
-            email=payload.admin_email,
-            full_name=payload.admin_full_name,
-            role=StaffRole.ADMIN,
-            residence_id=residence.id,
-        ),
-    )
+    try:
+        profile = staff_service.invite_staff_member(
+            db,
+            residence.id,
+            StaffInviteRequest(
+                email=payload.admin_email,
+                full_name=payload.admin_full_name,
+                role=StaffRole.ADMIN,
+                residence_id=residence.id,
+            ),
+        )
+    except SupabaseConfigError as exc:
+        # La résidence a déjà été flushée — on n'a pas encore commité, l'échec
+        # Supabase ne laisse aucune ligne en base. Erreur claire au lieu d'un 500 muet.
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
 
     return CreateResidenceResult(
         residence_id=residence.id,
@@ -201,7 +209,13 @@ def reset_residence_admin_password(
     if not admins:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active admins found for this residence")
 
-    supabase = get_supabase_admin()
+    try:
+        supabase = get_supabase_admin()
+    except SupabaseConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
     results: list[ResetPasswordResult] = []
 
     for admin in admins:

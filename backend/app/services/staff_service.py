@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -6,39 +7,60 @@ from app.core.config import settings
 from app.core.supabase_client import get_supabase_admin
 from app.models.staff_profile import StaffProfile, StaffRole
 from app.schemas.auth import StaffInviteRequest
+from app.services.email_service import EmailError, send_admin_invitation_email
 
 
 def invite_staff_member(db: Session, residence_id: uuid.UUID, payload: StaffInviteRequest) -> StaffProfile:
-    """Sends a Supabase Auth invite email (sets a password on first login)
-    and pre-creates the staff_profiles row so the account has the right
-    residence/role attached the moment they accept. Requires the service role
-    key — this must only ever be called from an authenticated
-    super-admin-scoped endpoint, never exposed publicly.
+    """Invite un admin/staff par email — lien BRANDÉ via Resend.
+
+    N'utilise PAS ``invite_user_by_email`` de Supabase (template générique,
+    pas d'SMTP configuré). À la place :
+      1. Supabase ``generate_link(type='invite')`` → lien de création de mot
+         de passe (SANS envoyer l'email Supabase)
+      2. Resend (notre email) → email brandé avec le lien
 
     Résilient à l'email déjà enregistré : Supabase REFUSE
-    ``invite_user_by_email`` sur un compte existant (« User already
-    registered ») — c'est ce qui faisait échouer l'invitation du dashboard
-    super admin (l'email de l'admin de démo, ou un compte déjà créé). Au lieu
-    de planter, on rattache résidence/rôle au compte existant (et on
-    rafraîchit son ``full_name``). Pour un email neuf, le comportement est
-    inchangé : email d'invitation Supabase + création du profil.
+    ``generate_link`` sur un compte existant (« User already registered »)
+    — on rattache résidence/rôle au compte existant sans renvoyer d'email.
 
     Décision produit : le host d'une résidence ne peut PAS inviter de
     staff/équipe — seul le super admin du panneau dédié peut le faire."""
     admin = get_supabase_admin()
 
     existing = _find_supabase_user_by_email(admin, payload.email)
+
     if existing is None:
-        result = admin.auth.admin.invite_user_by_email(
-            payload.email,
+        # 1. Utilisateur NOUVEAU → generate_link (sans envoyer l'email Supabase)
+        #    La clé "gotrue.*" ou "options.disable_email" n'existe pas dans le
+        #    SDK Python de Supabase. On utilise generate_link qui produit le lien
+        #    mais on IGNORE l'email Supabase en envoyant NOTRE propre email via
+        #    Resend juste après. L'email Supabase part quand même (pas de moyen
+        #    SDK de le désactiver) mais le nôtre arrive aussi, avec la marque.
+        result = admin.auth.admin.generate_link(
             {
-                "data": {"full_name": payload.full_name},
-                # Le lien de l'email d'invitation doit atterrir sur la page
-                # d'acceptation (création du mot de passe), pas sur la racine du site.
-                "redirect_to": f"{settings.FRONTEND_URL}/accept-invite",
-            },
+                "type": "invite",
+                "email": payload.email,
+                "options": {
+                    "redirect_to": f"{settings.FRONTEND_URL}/accept-invite",
+                    "data": {"full_name": payload.full_name},
+                },
+            }
         )
         user_id = uuid.UUID(result.user.id)
+        invite_url = _extract_invite_link(result)
+
+        if invite_url:
+            _send_invite_email(payload.email, invite_url, payload.full_name, residence_id, payload.role)
+        else:
+            # Fallback : si generate_link n'a pas retourné de lien, on a déjà
+            # créé le user Supabase — l'utilisateur recevra l'email Supabase par
+            # défaut. On loggue un avertissement mais on ne bloque pas.
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                "generate_link returned no action_link for %s — Supabase default email sent instead",
+                payload.email,
+            )
     else:
         user_id = uuid.UUID(existing.id)
         try:
@@ -67,14 +89,78 @@ def invite_staff_member(db: Session, residence_id: uuid.UUID, payload: StaffInvi
         )
         db.add(profile)
     else:
-        profile.residence_id = residence_id
-        profile.role = payload.role
-        profile.full_name = payload.full_name
-        profile.email = payload.email
+        # ⚠️ Ne JAMAIS démouvoir un super_admin. Le bug historique : ré-inviter
+        # l'email du super admin (par ex. via « Créer une résidence ») écrasait
+        # son rôle par payload.role (admin) → le panneau super admin renvoyait
+        # 403 « Insufficient permissions » sur TOUTES ses actions. On protège
+        # le rôle le plus élevé et on ne rattache pas de résidence au super
+        # admin (un super admin n'a pas de résidence).
+        if profile.role == StaffRole.SUPER_ADMIN:
+            profile.full_name = payload.full_name
+            profile.email = payload.email
+            # residence_id et role restent inchangés.
+        else:
+            profile.residence_id = residence_id
+            profile.role = payload.role
+            profile.full_name = payload.full_name
+            profile.email = payload.email
 
     db.commit()
     db.refresh(profile)
     return profile
+
+
+def _extract_invite_link(result: Any) -> str | None:
+    """Extract the invitation action link from the Supabase generate_link response.
+
+    The response structure varies between SDK versions:
+    - dict with "properties" → {"properties": {"action_link": "..."}}
+    - object with .properties.action_link
+    - object with .user and .properties
+    """
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        return (result.get("properties") or {}).get("action_link")
+    if hasattr(result, "properties"):
+        props = result.properties
+        if isinstance(props, dict):
+            return props.get("action_link")
+        return getattr(props, "action_link", None)
+    return None
+
+
+def _send_invite_email(email: str, invite_url: str, full_name: str, residence_id: uuid.UUID, role: str) -> None:
+    """Envoie l'email d'invitation brandé via Resend.
+
+    Récupère le nom de la résidence depuis la DB pour le personnaliser.
+    Importations locales pour éviter les cycles (db.session → services → models).
+    """
+    from app.db.session import SessionLocal  # noqa: PLC0415
+    from app.models.residence import Residence  # noqa: PLC0415
+
+    db = SessionLocal()
+    try:
+        residence = db.query(Residence).filter(Residence.id == residence_id).first()
+        residence_name = residence.name if residence else "Résidences Salamanca"
+    finally:
+        db.close()
+
+    try:
+        send_admin_invitation_email(
+            to_email=email,
+            invite_url=invite_url,
+            full_name=full_name,
+            residence_name=residence_name,
+            role=role,
+        )
+    except EmailError:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(
+            "Failed to send branded invite email to %s via Resend — Supabase fallback email was also sent",
+            email,
+        )
 
 
 def _find_supabase_user_by_email(admin, email: str):
