@@ -4,6 +4,12 @@
 Vérifie l'ensemble de la chaîne : clé API → domaine vérifié → Resend →
 réception. Envoie le même template que le lien de réservation guest.
 
+⚠️  L'email part avec un LIEN MORT de test (``/r/test-link-token``), exprès.
+    Il ne débouche sur AUCUNE réservation réelle : il sert uniquement à
+    valider que le canal Resend livre. Ne pas cliquer en attendant un vrai
+    parcours guest — c'est le flux de production (generate_link contre le
+    vrai projet Supabase) qui fabrique les liens réels.
+
 Usage :
 
     python scripts/send_test_email.py --to votre@email.com
@@ -57,6 +63,18 @@ def main() -> int:
 
     print(f"Expéditeur configuré : {settings.RESEND_FROM_NAME} <{settings.RESEND_FROM_EMAIL}>")
     print(f"Envoi à : {args.to}")
+
+    # Garde-fou anti-placeholder : un FRONTEND_URL de dev ou test donnerait un
+    # lien mort/piégé au destinataire. Les emails réels (invitation admin, reset,
+    # réservation) portent des liens generate_link du VRAI projet Supabase.
+    bad_markers = ("localhost", "127.0.0.1", "0.0.0.0", "test.supabase.co", ".vercel.app")
+    if any(m in settings.FRONTEND_URL.lower() for m in bad_markers):
+        print(
+            f"❌ FRONTEND_URL pointe vers un domaine de dev/test ({settings.FRONTEND_URL}).\n"
+            "   L'email partirait avec un lien mort — refuse de l'envoyer.\n"
+            "   Définis FRONTEND_URL=https://www.votre-domaine.com dans .env."
+        )
+        return 1
 
     try:
         result = email_service.send_booking_link_email(
