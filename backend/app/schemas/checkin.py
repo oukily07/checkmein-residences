@@ -190,6 +190,14 @@ class IdentityConfirmInput(BaseModel):
     gender: str | None = Field(default=None, max_length=30)
     document_number: str | None = Field(default=None, max_length=50)
     expiration_date: str | None = Field(default=None, max_length=30)
+    override_name_gate: bool = Field(
+        default=False,
+        description="Le guest a explicitement cliqué « Continuer quand même » après "
+        "un refus du portail nom (409). Sans ce drapeau, un nom scanné/typé qui ne "
+        "correspond pas au réservé bloque (le voyageur reste coincé, sans issue). "
+        "Avec, on procède MAIS le document est marqué mismatch pour que l'hôte le "
+        "revoie — la sécurité devient de la transparence, jamais un cul-de-sac.",
+    )
 
 
 class SignatureInput(BaseModel):

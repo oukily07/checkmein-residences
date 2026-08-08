@@ -328,6 +328,10 @@ export interface OcrResult {
   mrz_found: boolean;
   mrz_valid: boolean | null;
   mrz_checksum_errors: string[];
+  // Champs MRZ auto-corrigés par la réparation à un caractère près (serveur) :
+  // le check digit était erroné et UNE seule substitution l'a rétabli.
+  // Informatif — la valeur corrigée est déjà dans les champs ci-dessus.
+  mrz_repaired?: string[];
   confidence: "high" | "medium" | "low";
   // État de l'OCR côté serveur (envoyé par le backend depuis la version
   // « erreurs OCR explicites »). ``ocr_ok=false`` ⇒ le moteur d'analyse a
@@ -388,7 +392,18 @@ export const api = {
   resolveBookingLink: (code: string, lang?: string) =>
     request<BookingPublicOut>(`/r/${code}/booking${lang ? `?lang=${encodeURIComponent(lang)}` : ""}`),
 
-  uploadIdentity: async (checkinId: string, documentType: "passport" | "national_id", file: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string }, side?: string, token?: string) => {
+  uploadIdentity: async (
+    checkinId: string,
+    documentType: "passport" | "national_id",
+    file: File,
+    quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string },
+    side?: string,
+    token?: string,
+    // Callback de progression (non bloquant) : stage 1 = 5 s, 2 = 15 s,
+    // 3 = 60 s. La page l'utilise pour afficher « toujours en cours » —
+    // ce callback NE coupe JAMAIS la requête.
+    onProgress?: (stage: number) => void,
+  ) => {
     const form = new FormData();
     form.append("document_type", documentType);
     form.append("file", file);
@@ -399,13 +414,28 @@ export const api = {
       form.append("capture_brightness", quality.brightness ?? "ok");
     }
     const qs = token ? `?token=${encodeURIComponent(token)}` : "";
-    // Timeout généreux (120 s) : le premier scan charge le modèle OCR
-    // (téléchargement + inférence, 10-60 s sur Railway). Sans ce garde-fou,
-    // un serveur lent/indisponible laissait le guest sur « Analyse en cours… »
-    // pour toujours — AUCUN output, aucun message. À 120 s on coupe et on
-    // lève une erreur explicite (statut 408 → message client dédié).
+
+    // UN SEUL timeout dur (120 s) coupe la requête. Le premier scan charge le
+    // modèle OCR (téléchargement des poids + inférence, 10-60 s sur Railway) :
+    // on ne tue donc JAMAIS la requête avant cette limite, sinon le guest voit
+    // « analyse » puis un échec à chaque premier scan. À 120 s on coupe et on
+    // lève 408 (message client dédié : réessayer ou saisir manuellement).
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
+    const hardLimit = setTimeout(() => controller.abort(), 120_000);
+
+    // Étapes INFORMATIVES (5/15/60 s) : via onProgress, la page affiche un
+    // statut au lieu de laisser le guest croire que l'analyse est gelée.
+    const progressStages = [
+      { at: 5_000, stage: 1 },
+      { at: 15_000, stage: 2 },
+      { at: 60_000, stage: 3 },
+    ];
+    const progressTimers = progressStages.map(({ at, stage }) =>
+      setTimeout(() => {
+        if (!controller.signal.aborted) onProgress?.(stage);
+      }, at),
+    );
+
     try {
       const res = await fetch(`${API_URL}/checkins/public/${checkinId}/identity${qs}`, {
         method: "POST",
@@ -419,19 +449,32 @@ export const api = {
       return res.json() as Promise<OcrResult>;
     } catch (e) {
       if (controller.signal.aborted) {
-        // AbortController a coupé la requête → timeout serveur, pas une
-        // erreur réseau classique : on la distingue pour le message client.
+        // Le timeout dur (120 s) a coupé la requête → serveur trop lent ou
+        // indisponible. On distingue ce cas d'une erreur réseau classique
+        // pour afficher le bon message client (réessayer / saisir manuellement).
         throw new ApiError(408, "OCR request timed out");
       }
       throw e;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(hardLimit);
+      progressTimers.forEach(clearTimeout);
     }
   },
 
   confirmIdentity: (
     checkinId: string,
-    payload: { first_name: string; last_name: string; date_of_birth?: string; nationality?: string; gender?: string; document_number?: string; expiration_date?: string },
+    payload: {
+      first_name: string;
+      last_name: string;
+      date_of_birth?: string;
+      nationality?: string;
+      gender?: string;
+      document_number?: string;
+      expiration_date?: string;
+      // « Continuer quand même » après un refus du portail de nom (409) :
+      // procède à la vérification MAIS marque le document mismatch pour l'hôte.
+      override_name_gate?: boolean;
+    },
     token?: string
   ) => request<IdentityConfirmResult>(`/checkins/public/${checkinId}/identity/confirm${token ? `?token=${encodeURIComponent(token)}` : ""}`, { method: "POST", body: JSON.stringify(payload) }),
 

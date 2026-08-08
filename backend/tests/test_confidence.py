@@ -5,12 +5,19 @@ pour chaque combinaison et que ``extract_identity_fields`` inclut bien
 tous les champs attendus (notamment ``confidence`` et ``mrz_checksum_errors``).
 """
 
+import numpy as np
 import pytest
 
 from app.services import ocr_service
 from app.services.ocr_service import (
+    _apply_exif_orientation,
     _classify_ocr_error,
     _compute_confidence,
+    _mrz_date_to_iso,
+    _parse_exif_tiff,
+    _read_exif_orientation,
+    _repair_mrz_field,
+    _repair_mrz_lines,
     extract_identity_fields,
 )
 
@@ -53,7 +60,7 @@ REQUIRED_KEYS = [
     "nationality", "gender", "document_number", "expiration_date",
     "raw_text", "glare_detected",
     "mrz_source", "mrz_found", "mrz_valid", "mrz_checksum_errors",
-    "confidence",
+    "mrz_repaired", "confidence",
     # État explicite de l'OCR (échec du moteur ≠ champ vide) — ajouté pour que
     # le client puisse afficher « pourquoi » au lieu d'un retour vide muet.
     "ocr_ok", "ocr_error_code", "ocr_error",
@@ -171,3 +178,142 @@ class TestOcrExplicitErrorOnFailure:
         assert result["ocr_ok"] is True
         assert result["ocr_error_code"] is None
         assert result["ocr_error"] is None
+
+
+# ===========================================================================
+# EXIF orientation — cv2.imdecode l'ignore, une photo portrait serait
+# analysée tournée. Parser maison (sans Pillow).
+# ===========================================================================
+
+
+def _make_jpeg_with_exif(app1_payload: bytes) -> bytes:
+    """Enveloppe un payload APP1 dans un JPEG minimal (SOI + APP1)."""
+    return b"\xff\xd8\xff\xe1" + (len(app1_payload) + 2).to_bytes(2, "big") + app1_payload
+
+
+def _exif_tiff(endian: str, orientation: int) -> bytes:
+    """Construit un bloc TIFF IFD0 avec le tag orientation (0x0112).
+
+    ``endian`` = "LE" (``II``) ou "BE" (``MM``). La valeur SHORT count=1 est
+    stockée inline : en big-endian c'est ``00 03 00 00`` (2 premiers octets
+    du champ valeur), en little-endian ``06 00 00 00``.
+    """
+    if endian == "LE":
+        value_field = orientation.to_bytes(2, "little") + b"\x00\x00"  # inline, 4 octets
+        return (
+            b"Exif\x00\x00"
+            b"\x49\x49\x2a\x00\x08\x00\x00\x00"
+            b"\x01\x00"
+            b"\x12\x01\x03\x00\x01\x00\x00\x00"
+            + value_field
+            + b"\x00\x00\x00\x00"
+        )
+    # Le SHORT est stocké inline dans les 2 premiers octets du champ valeur,
+    # dans l'ordre de l'endianness : BE 3 → 00 03 00 00 (idem LE 6 → 06 00 00 00).
+    value_field = orientation.to_bytes(2, "big") + b"\x00\x00"
+    return (
+        b"Exif\x00\x00"
+        b"\x4d\x4d\x00\x2a\x00\x00\x00\x08"
+        b"\x00\x01"
+        b"\x01\x12\x00\x03\x00\x00\x00\x01"
+        + value_field
+        + b"\x00\x00\x00\x00"
+    )
+
+
+class TestExifOrientation:
+    def test_no_exif_returns_normal(self):
+        """Absence d'EXIF (ou non-JPEG) → orientation 1 (no-op)."""
+        assert _read_exif_orientation(b"not a jpeg") == 1
+        assert _read_exif_orientation(b"\xff\xd8") == 1
+
+    def test_little_endian_orientation_6(self):
+        """iPhone-style portrait : orientation 6 (II) → lu correctement."""
+        jpeg = _make_jpeg_with_exif(_exif_tiff("LE", 6))
+        assert _read_exif_orientation(jpeg) == 6
+
+    def test_big_endian_orientation_3(self):
+        """Canon/DNG-style big-endian : orientation 3 → lu correctement."""
+        jpeg = _make_jpeg_with_exif(_exif_tiff("BE", 3))
+        assert _read_exif_orientation(jpeg) == 3
+
+    def test_app1_after_jfif_app0(self):
+        """APP1 recherché même quand un segment APP0 (JFIF) précède."""
+        app0 = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        jpeg = _make_jpeg_with_exif(_exif_tiff("LE", 8))
+        assert _read_exif_orientation(app0 + jpeg[2:]) == 8
+
+    def test_inline_short_value_little_endian(self):
+        """Le parser lit bien la valeur inline (2 premiers octets du champ)."""
+        assert _parse_exif_tiff(_exif_tiff("LE", 6)) == 6
+
+    def test_apply_orientation_rotates(self):
+        """6/8 (portrait) → dimensions échangées ; 3 → 180° ; inconnu → no-op."""
+        img = np.zeros((2, 3), dtype=np.uint8)
+        assert _apply_exif_orientation(img, 6).shape == (3, 2)
+        assert _apply_exif_orientation(img, 8).shape == (3, 2)
+        assert _apply_exif_orientation(img, 3).shape == (2, 3)
+        assert _apply_exif_orientation(img, 1).shape == (2, 3)
+        assert _apply_exif_orientation(img, 99).shape == (2, 3)
+
+
+# ===========================================================================
+# MRZ — réparation à UN caractère près des check digits
+# ===========================================================================
+
+
+class TestMrzRepair:
+    """La réparation ne corrige qu'un écart UNIQUE ; un cas ambigu reste
+    tel quel (pas de devinette → la carte garde son drapeau medium)."""
+
+    def _date_plausible(self, yymmdd: str) -> bool:
+        return _mrz_date_to_iso(yymmdd) is not None
+
+    def test_unique_repair_restores_field(self):
+        """Vraie date 260731 (2026-07-31), chiffre mal lu → 261731 (mois 17
+        impossible) : une seule substitution rétablit une date valide."""
+        fixed, ok = _repair_mrz_field("261731", "1", valid=self._date_plausible)
+        assert ok is True
+        assert fixed == "260731"
+
+    def test_ambiguous_repair_refused(self):
+        """Fixture réelle : '290722' avec check imprimé 2 → 5 candidats
+        plausibles (ambigu) → aucune réparation (valeur intacte)."""
+        fixed, ok = _repair_mrz_field("290722", "2", valid=self._date_plausible)
+        assert ok is False
+        assert fixed == "290722"
+
+    def test_already_valid_is_noop(self):
+        fixed, ok = _repair_mrz_field("260731", "1", valid=self._date_plausible)
+        assert ok is True
+        assert fixed == "260731"
+
+    def test_missing_check_digit_is_noop(self):
+        fixed, ok = _repair_mrz_field("U1234567", "<")
+        assert ok is False
+        assert fixed == "U1234567"
+
+    def test_td1_lines_unique_expiry_repair(self):
+        """Intégration TD1 : une ligne dont l'expiration a un chiffre mal lu
+        est réparée (champ listé), les autres champs restent intacts."""
+        line1 = "ISMARVSI99998<5U1234567<<<<<<"
+        line2 = "8312055F2607311MAR<<<<<<<<<<<8"  # expiration 260731, check 1
+        line3 = "ELSALAMIS<ZAINEB<<<<<<<<<<"
+        bad = line2[:10] + "1" + line2[11:]  # 260731 → 261731 (mois 17)
+        assert bad[8:14] == "261731"
+        repaired_lines, repaired = _repair_mrz_lines([line1, bad, line3], "td1")
+        assert "expiration_date" in repaired
+        assert repaired_lines[1][8:14] == "260731"          # expiration corrigée
+        assert repaired_lines[0][:15] == line1[:15]         # numéro doc intact
+        assert repaired_lines[1][:8] == line2[:8]           # DOB + check + sexe intacts
+        assert repaired_lines[1][15:18] == line2[15:18]     # nationalité intacte
+
+    def test_td1_lines_valid_no_repair(self):
+        """Des lignes déjà valides ne sont jamais touchées."""
+        line1 = "ISMARVSI99998<5U1234567<<<<<<"
+        line2 = "8312055F2607311MAR<<<<<<<<<<<8"
+        line3 = "ELSALAMIS<ZAINEB<<<<<<<<<<"
+        repaired_lines, repaired = _repair_mrz_lines([line1, line2, line3], "td1")
+        assert repaired == []
+        assert repaired_lines[1][8:14] == line2[8:14]
+        assert repaired_lines[0][:15] == line1[:15]

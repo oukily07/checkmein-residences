@@ -63,6 +63,19 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
   // persistante : le guest comprend POURQUOI rien n'a été extrait, et sait
   // qu'il peut saisir manuellement. Effacée uniquement au retake.
   const [ocrError, setOcrError] = useState<string | null>(null);
+
+  // Progression d'un scan long (callback onProgress d'uploadIdentity) :
+  // 0 = aucune, 1 = 5 s, 2 = 15 s, 3 = 60 s. Sert à afficher « toujours en
+  // cours » au lieu d'un écran figé — le scan ne sera jamais coupé avant 120 s.
+  const [ocrTimeoutStage, setOcrTimeoutStage] = useState<number>(0);
+  // NB : PAS de bouton « saisie manuelle » avant les photos — les deux faces
+  // (recto + verso) sont obligatoires (exigence légale). La saisie manuelle
+  // existe DÉJÀ à l'écran de confirmation : ses champs sont toujours éditables,
+  // donc si l'OCR ne lit pas la carte, le guest tape ses données à la main.
+  // Refus du portail de nom (409) : la carte scannée ne correspond pas au nom
+  // réservé → on affiche « Continuer quand même » (override_name_gate=true)
+  // au lieu d'un cul-de-sac. L'hôte verra le désaccord au dashboard.
+  const [nameGateBlocked, setNameGateBlocked] = useState(false);
   const [mismatchFields, setMismatchFields] = useState<Record<string, boolean> | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, string | null>>({});
   const [correctedFields, setCorrectedFields] = useState<Set<string>>(new Set());
@@ -73,6 +86,16 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
   // Track the ORIGINAL OCR values separately so we can pass them to verify-field
   // even when the visible form shows empty inputs (low confidence).
   const ocrValuesRef = useRef<Record<string, string | null>>({});
+
+  // Aperçu des photos stockées (obligation légale) — le guest voit à l'écran
+  // de confirmation ce qui a réellement été enregistré, recto et verso. Object
+  // URL créés à l'upload, révoqués au retake ou quand une face est reprise.
+  // (Pas de cleanup au unmount : la page est transitoire, les URLs meurent
+  // avec le document — la révocation sur remplacement/retake suffit.)
+  const [frontPreview, setFrontPreview] = useState<string | null>(null);
+  const [backPreview, setBackPreview] = useState<string | null>(null);
+  const frontPreviewRef = useRef<string | null>(null);
+  const backPreviewRef = useRef<string | null>(null);
 
   const [cameraPhase, setCameraPhase] = useState<"idle" | "tutorial" | "live">("idle");
   const [tutorialSeen, setTutorialSeen] = useState(false);
@@ -134,13 +157,27 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     if (!fileToUpload) return;
     setLoading(true);
     setError(null);
+    setOcrTimeoutStage(0); // reset la progression du scan long
 
     const side = uploadSide ?? (phase === "capture_back" ? "back" : "front");
+
+    // Créer l'aperçu de la photo prise (le guest vérifie ce qui est stocké).
+    // Révoque l'URL de la face précédente si une reprise écrase.
+    const previewUrl = URL.createObjectURL(fileToUpload);
+    if (side === "back") {
+      if (backPreviewRef.current) URL.revokeObjectURL(backPreviewRef.current);
+      backPreviewRef.current = previewUrl;
+      setBackPreview(previewUrl);
+    } else {
+      if (frontPreviewRef.current) URL.revokeObjectURL(frontPreviewRef.current);
+      frontPreviewRef.current = previewUrl;
+      setFrontPreview(previewUrl);
+    }
 
     // Stocker les OCR values pour verify-field même avant la confirmation
     // (utile pendant la capture back où on vérifie les champs du recto)
     if (frontResult && side === "back") {
-      const merged = mergeOcrResults(frontResult, { first_name: null, last_name: null, date_of_birth: null, nationality: null, gender: null, document_number: null, expiration_date: null, raw_text: "", glare_detected: false, mrz_source: false, mrz_found: false, mrz_valid: null, mrz_checksum_errors: [], confidence: "low" });
+      const merged = mergeOcrResults(frontResult, { first_name: null, last_name: null, date_of_birth: null, nationality: null, gender: null, document_number: null, expiration_date: null, raw_text: "", glare_detected: false, mrz_source: false, mrz_found: false, mrz_valid: null, mrz_checksum_errors: [], mrz_repaired: [], confidence: "low" });
       ocrValuesRef.current = {
         first_name: merged.first_name,
         last_name: merged.last_name,
@@ -153,18 +190,23 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     }
 
     try {
-      const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined, side, params.code) as OcrResult;
+      const result = await api.uploadIdentity(
+        checkinId, docType, fileToUpload, quality ?? undefined, side, params.code,
+        (stage) => setOcrTimeoutStage(stage),
+      ) as OcrResult;
 
       if (result.ocr_ok === false) {
         // OCR serveur en échec EXPLICITE (pas juste « aucun champ lu »).
-        // Bannière persistante qui explique pourquoi — l'écran suivant reste
-        // accessible (saisie manuelle possible).
+        // La photo est DÉJÀ stockée (légal) — la bannière explique pourquoi,
+        // et l'écran de confirmation (champs éditables) permet la saisie
+        // manuelle. Pas de reprise de photo : l'analyse a échoué, pas l'upload.
         setOcrError(t("step_identity_ocr_failed", { reason: ocrErrorReason(result.ocr_error_code, result.ocr_error) }));
       } else {
         // Analyse lancée et terminée (même si aucun champ extrait → low
         // confidence, l'écran de confirmation le gère déjà).
         setOcrError(null);
       }
+      setOcrTimeoutStage(0); // scan terminé, fin de la ligne de progression
 
       if (side === "back") {
         // Stocker le résultat verso
@@ -195,6 +237,8 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
       } else if (e instanceof Error && "status" in e && (e as any).status === 408) {
         // Timeout client (120 s) : le serveur n'a pas répondu à temps — on
         // l'explique au lieu du spinner infini d'avant (« aucun output »).
+        // C'est un échec d'UPLOAD (la photo n'a pas atteint le serveur) —
+        // PAS un échec d'OCR. La photo est obligatoire (légal) → on reprend.
         setError(t("step_identity_ocr_timeout"));
       } else if (e instanceof Error && "status" in e && (e as any).status === 502) {
         // L'analyse a réussi mais l'image n'a pas pu être enregistrée
@@ -226,6 +270,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
       mrz_found: back?.mrz_found ?? front?.mrz_found ?? false,
       mrz_valid: back?.mrz_valid ?? front?.mrz_valid ?? null,
       mrz_checksum_errors: back?.mrz_checksum_errors ?? front?.mrz_checksum_errors ?? [],
+      mrz_repaired: [...(front?.mrz_repaired ?? []), ...(back?.mrz_repaired ?? [])],
       confidence: back?.confidence === "high" ? "high" : front?.confidence ?? "low",
     };
 
@@ -299,6 +344,9 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
   function handleFieldChange(field: string, value: string) {
     if (!extracted) return;
     setExtracted({ ...extracted, [field]: value || null });
+    // L'utilisateur corrige un champ → si le portail de nom avait refusé,
+    // on ferme le panneau « Continuer quand même » (le nom peut redevenir bon).
+    if (nameGateBlocked) setNameGateBlocked(false);
     if (mismatchFields) {
       const next = { ...mismatchFields };
       delete next[field];
@@ -325,7 +373,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     return `${base}/done`;
   }
 
-  async function handleConfirm() {
+  async function handleConfirm(overrideNameGate = false) {
     if (!extracted) return;
     setLoading(true);
     setError(null);
@@ -340,20 +388,35 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
           gender: extracted.gender ?? undefined,
           document_number: extracted.document_number ?? undefined,
           expiration_date: extracted.expiration_date ?? undefined,
+          override_name_gate: overrideNameGate,
         },
         params.code,
       );
-      if (result.has_mismatch) {
+      // Refus du portail levé via override → le guest a déjà explicitement
+      // choisi de continuer, on enchaîne directement (l'hôte verra le
+      // mismatch au dashboard). Autre has_mismatch → panneau informatif.
+      if (result.has_mismatch && !nameGateBlocked) {
         setMismatchFields(result.mismatch_fields);
         setLoading(false);
         return;
       }
+      setNameGateBlocked(false);
       router.push(_redirectAfterConfirm());
     } catch (e) {
       if (e instanceof Error && "status" in e && (e as any).status === 410) {
         setError(t("checkin_link_expired"));
       } else if (e instanceof Error && "status" in e && (e as any).status === 409) {
-        setError(t("step_identity_name_mismatch"));
+        // Refus du portail de nom : la carte ne correspond pas au réservé.
+        // Pas un cul-de-sac — le panneau « Continuer quand même » (override)
+        // apparaît à la place, le guest décide en connaissance de cause.
+        setNameGateBlocked(true);
+        setError(null);
+        setLoading(false);
+        return;
+      } else if (e instanceof Error && "status" in e && (e as any).status === 400) {
+        // Aucune pièce d'identité stockée (exigence légale sur appartements
+        // avec scan obligatoire) — la saisie manuelle seule ne suffit pas.
+        setError(t("step_identity_document_required"));
       } else {
         setError(t("step_identity_confirm_error"));
       }
@@ -370,12 +433,21 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     setExtracted(null);
     setFile(null);
     setMismatchFields(null);
+    setNameGateBlocked(false);
+    setOcrTimeoutStage(0);
     setSuggestions({});
     setCorrectedFields(new Set());
     setError(null);
     setOcrError(null);
     setFrontResult(null);
     setBackResult(null);
+    // Libérer les aperçus photo (les URLs ne servent plus)
+    if (frontPreviewRef.current) URL.revokeObjectURL(frontPreviewRef.current);
+    if (backPreviewRef.current) URL.revokeObjectURL(backPreviewRef.current);
+    frontPreviewRef.current = null;
+    backPreviewRef.current = null;
+    setFrontPreview(null);
+    setBackPreview(null);
     setPhase("select");
   }
 
@@ -422,6 +494,23 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
             </svg>
             <span>{ocrError}</span>
+          </div>
+        )}
+
+        {/* Ligne de progression d'un scan long : à 5 s / 15 s / 60 s on
+            rassure le guest que c'est « toujours en cours » — plus jamais
+            d'écran figé. Le scan ne sera coupé qu'à 120 s (timeout client). */}
+        {loading && ocrTimeoutStage > 0 && (
+          <div className="mb-4 flex items-center gap-2 text-sm text-ink/50 animate-rise">
+            <svg aria-hidden="true" className="w-4 h-4 animate-spin shrink-0" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+            </svg>
+            <span>
+              {ocrTimeoutStage === 1 && t("step_identity_ocr_progress_1")}
+              {ocrTimeoutStage === 2 && t("step_identity_ocr_progress_2")}
+              {ocrTimeoutStage >= 3 && t("step_identity_ocr_progress_3")}
+            </span>
           </div>
         )}
 
@@ -533,6 +622,11 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                       t("step_identity_scan")
                     )}
                   </button>
+
+                  {/* PAS de saisie manuelle ici : la photo de la carte est
+                      obligatoire (exigence légale). L'entrée manuelle ne
+                      remplace QUE les données OCR quand l'analyse échoue,
+                      jamais la photo. → le guest reprend la carte en photo. */}
                 </div>
               </div>
             )}
@@ -612,16 +706,11 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                     )}
                   </button>
 
-                  <button
-                    onClick={() => {
-                      // Passer directement à la confirmation sans verso
-                      setExtracted(frontResult);
-                      setPhase("confirm");
-                    }}
-                    className="text-sm text-ink/50 hover:text-ink underline underline-offset-2 transition-colors"
-                  >
-                    {t("step_identity_skip_back")}
-                  </button>
+                  {/* PAS de bouton « ignorer le verso » : les deux faces de la
+                      carte (recto + verso) sont indispensables — exigence
+                      légale. Si l'upload du verso échoue, on le reprend. Si
+                      son OCR échoue, la photo est quand même stockée et le
+                      guest saisira les données à la main à la confirmation. */}
                 </div>
               </div>
             )}
@@ -707,6 +796,52 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
                 </div>
               )}
 
+              {/* Portail de nom (409) : la carte ne correspond pas au nom
+                  réservé. Pas un cul-de-sac — « Continuer quand même » relance
+                  confirm_identity avec override_name_gate=true : ça procède
+                  et marque le document mismatch pour que l'hôte le revoie. */}
+              {nameGateBlocked && (
+                <div className="rounded-seal-sm border border-clay/25 bg-clay-mist p-4 animate-rise mt-4">
+                  <p className="text-sm font-medium text-clay-dark mb-1">{t("step_identity_mismatch_title")}</p>
+                  <p className="text-xs text-clay-dark/70">
+                    {t("step_identity_name_mismatch_continuation_hint")}
+                  </p>
+                  <button
+                    onClick={() => handleConfirm(true)}
+                    disabled={loading}
+                    className="mt-2 bg-brass hover:bg-brass-dark text-linen font-medium py-2.5 px-5 rounded-seal transition-all shadow-button active:scale-[0.98] disabled:opacity-40 disabled:transform-none disabled:shadow-none"
+                  >
+                    {t("step_identity_continue_anyway")}
+                  </button>
+                </div>
+              )}
+
+              {/* Aperçu des photos stockées (obligation légale) — le guest
+                  vérifie que SA carte a bien été enregistrée, recto et verso. */}
+              {(frontPreview || backPreview) && (
+                <div className="flex flex-col gap-1.5">
+                  <p className="text-xs font-medium text-ink/50 uppercase tracking-wide">
+                    {t("step_identity_photo_preview")}
+                  </p>
+                  <div className="flex gap-2">
+                    {frontPreview && (
+                      <img
+                        src={frontPreview}
+                        alt={t("step_identity_photo_preview")}
+                        className="h-24 w-auto rounded-seal-sm border border-stone-dark/30 object-cover"
+                      />
+                    )}
+                    {backPreview && (
+                      <img
+                        src={backPreview}
+                        alt={t("step_identity_photo_preview")}
+                        className="h-24 w-auto rounded-seal-sm border border-stone-dark/30 object-cover"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Confirmation label */}
               <p className="text-ink/60 text-sm font-medium">
                 {isLowConfidence ? t("step_identity_enter_manually") : t("step_identity_confirm_label")}
@@ -762,7 +897,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               {/* Buttons */}
               <div className="mt-2 flex flex-col gap-2">
                 <button
-                  onClick={handleConfirm}
+                  onClick={() => handleConfirm()}
                   disabled={loading}
                   className="bg-brass hover:bg-brass-dark text-linen font-medium py-3.5 rounded-seal transition-all shadow-button active:scale-[0.98] disabled:opacity-40 disabled:shadow-none"
                 >

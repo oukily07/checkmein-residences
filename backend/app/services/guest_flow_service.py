@@ -197,6 +197,29 @@ class IdentityDocumentRequiredError(Exception):
 # information de comparaison et est ignoré.
 _CIVIL_TITLES = {"m", "mr", "mrs", "ms", "mme", "mm", "dr"}
 
+# Particules fréquentes des noms marocains (arabes/berbères). Leur présence,
+# leur absence ou leur découpe varie d'une saisie à l'autre : « Ben Ali »,
+# « BENALI », « BEN-ALI » désignent la même famille. On découpe ces particules
+# de façon SYMÉTRIQUE (réservé ET scanné) pour que les mots se comparent à
+# l'identique. Une particule seule n'est jamais un motif de BLOCAGE
+# (« El Amrani » == « Amrani ») — elle reste un drapeau pour l'hôte.
+# Triées de la plus longue à la plus courte pour que « abdel » gagne sur
+# « abd » dans « ABDELLAH ».
+_ARABIC_NAME_PARTICLES = ("abdel", "ben", "bin", "abd", "el", "al", "ou")
+
+
+def _split_arabic_particles(token: str) -> list[str]:
+    """Découpe une particule en tête de mot (« benali » → « ben », « ali »).
+
+    Symétrique des deux côtés : une fausse découpe est inoffensive puisque les
+    deux côtés sont découpés pareil. Un reste de moins de 3 lettres n'est pas
+    découpé, pour ne pas casser des mots courts (« ali », « oui »…).
+    """
+    for particle in _ARABIC_NAME_PARTICLES:
+        if token.startswith(particle) and len(token) - len(particle) >= 3:
+            return [particle, token[len(particle) :]]
+    return [token]
+
 
 def _normalise_name(value: str | None) -> str:
     """Normalise un nom pour la comparaison et neutralise un titre seul."""
@@ -217,7 +240,7 @@ def _name_to_tokens(value: str | None) -> list[str]:
     for word in value.split():
         norm = _normalize_for_compare(word)
         if norm and norm not in _CIVIL_TITLES:
-            tokens.append(norm)
+            tokens.extend(_split_arabic_particles(norm))
     return tokens
 
 
@@ -313,6 +336,8 @@ def _evaluate_booked_name_gate(
     # ci-dessous reste discriminante sur l'écart net des DEUX côtés.)
     if booked_last_norm:
         for t in _name_to_tokens(src_last):
+            if t in _ARABIC_NAME_PARTICLES:
+                continue  # particule seule : jamais un motif de blocage
             if _token_ratio(t, booked_tokens) > _MAX_NORMALISED_DISTANCE_RATIO:
                 return ("block", "full_name")
 
@@ -400,13 +425,24 @@ def confirm_identity(
             payload.last_name,
         )
         if gate_state == "block":
-            for d in docs:
-                d.mismatch_fields = {"booked_name": True}
-            db.commit()
-            raise IdentityNameMismatchError(
-                "The name on the scanned document does not match the name "
-                "on the reservation — identity cannot be verified."
-            )
+            if not payload.override_name_gate:
+                # Refus strict (409) : la carte n'est manifestement pas celle du
+                # réservé. Pour que le guest ne soit PAS définitivement coincé (et
+                # le code d'accès jamais dévoilé), il garde une issue : re-cliquer
+                # « Continuer quand même » → override_name_gate=true ci-dessous.
+                for d in docs:
+                    d.mismatch_fields = {"booked_name": True}
+                db.commit()
+                raise IdentityNameMismatchError(
+                    "The name on the scanned document does not match the name "
+                    "on the reservation — identity cannot be verified."
+                )
+            # Offerte en choix explicite par le guest (option « Continuer quand
+            # même ») : on procède à la vérification MAIS on flague le document —
+            # l'hôte verra le désaccord au dashboard (identity_mismatch). La
+            # sécurité passe du hard-block à la transparence, et le voyageur
+            # n'est jamais prisonnier d'une réservation hôte mal saisie.
+            mismatches["booked_name"] = True
         if gate_state == "flag":
             mismatches["booked_name"] = True
     elif room is None or room.requires_identity_scan:

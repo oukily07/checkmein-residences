@@ -66,7 +66,7 @@ def resolve_booking_link(request: Request, code: str, lang: str | None = None, d
     """Public endpoint — résout un lien de réservation (link_token) et
     retourne les infos de la réservation + de l'appartement + de la résidence.
 
-    Effets de bord sécurisés :
+    Effets de bord sécurisés :
     - Marque le lien comme LINK_OPENED si ce n'était pas déjà fait.
     - Ne retourne le code d'accès QU'après vérification d'identité (Sécurité §5).
     """
@@ -78,7 +78,7 @@ def resolve_booking_link(request: Request, code: str, lang: str | None = None, d
     if booking_service.is_booking_link_expired(checkin):
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
-            detail="This booking link has expired — please request a new link from the residence",
+            detail="This booking link has expired — please request a new link from the host",
         )
 
     room = db.query(Room).filter(Room.id == checkin.room_id).first()

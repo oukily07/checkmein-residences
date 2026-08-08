@@ -28,6 +28,7 @@ from __future__ import annotations  # annotations paresseuses → aucun crash à
 
 import logging
 import re
+from collections.abc import Callable
 from datetime import date
 from io import BytesIO
 
@@ -190,6 +191,125 @@ def _validate_mrz_checksums(lines: list[str], fmt: str) -> dict[str, bool | int 
 
     result["valid"] = len(errors) == 0
     return result
+
+
+def _repair_mrz_field(
+    data: str,
+    check_char: str,
+    *,
+    valid: Callable[[str], bool] | None = None,
+) -> tuple[str, bool]:
+    """Single-character repair of an MRZ field whose check digit failed.
+
+    OCR noise usually corrupts ONE character of an MRZ field; the printed
+    check digit then no longer validates.  Try every one-character digit
+    substitution: if EXACTLY ONE restores a valid check digit (and passes the
+    optional ``valid`` predicate — syntactic date plausibility for DOB/expiry),
+    apply it.  Otherwise return ``(data, False)`` unchanged.
+
+    Because the mod-10 arithmetic has one candidate per position, most cases
+    are ambiguous (e.g. 5 valid candidates); guessing there would *invent* a
+    wrong value, so an ambiguous field is left as-is — it stays flagged
+    ``medium`` and the guest/host verifies it manually.  A unique repair is a
+    narrow but real win (typically a misread month that can only be one digit).
+
+    Deliberately does NOT use future/past date semantics as a predicate: a
+    recently-expired or recently-born date fails "in the future", so that
+    check can fabricate a wrong value when the true one is merely recent.
+    """
+    if not data or check_char == "<" or not data.replace("<", ""):
+        return data, False
+    try:
+        printed = int(check_char)
+    except ValueError:
+        return data, False
+    if _mrz_check_digit(data) == printed:
+        return data, True  # already valid — nothing to repair
+
+    candidates: set[str] = set()
+    for pos in range(len(data)):
+        if data[pos] == "<":
+            continue  # never invent a digit inside the filler character
+        for digit in "0123456789":
+            if digit == data[pos]:
+                continue
+            trial = data[:pos] + digit + data[pos + 1 :]
+            if _mrz_check_digit(trial) != printed:
+                continue
+            if valid is not None and not valid(trial):
+                continue
+            candidates.add(trial)
+            if len(candidates) > 1:
+                return data, False  # ambiguous → do not guess
+
+    if len(candidates) == 1:
+        return candidates.pop(), True
+    return data, False
+
+
+def _repair_mrz_lines(lines: list[str], fmt: str) -> tuple[list[str], list[str]]:
+    """Attempt a single-character repair on the MRZ data fields.
+
+    Returns ``(repaired_lines, [repaired_field, ...])``.  No field is modified
+    unless the repair is UNIQUE (see :func:`_repair_mrz_field`); an untouched
+    field keeps its ``medium`` flag so nothing is silently misread.
+    """
+    def _date_plausible(yymmdd: str) -> bool:
+        return _mrz_date_to_iso(yymmdd) is not None
+
+    if fmt == "td1" and len(lines) >= 3:
+        line1 = lines[0].ljust(30)[:30]
+        line2 = lines[1].ljust(30)[:30]
+        new1, new2 = list(line1), list(line2)
+        repaired: list[str] = []
+
+        fixed, ok = _repair_mrz_field(line1[5:14], line1[14])
+        if ok and fixed != line1[5:14]:
+            new1[5:14] = fixed
+            repaired.append("document_number")
+
+        fixed, ok = _repair_mrz_field(line2[0:6], line2[6], valid=_date_plausible)
+        if ok and fixed != line2[0:6]:
+            new2[0:6] = fixed
+            repaired.append("date_of_birth")
+
+        fixed, ok = _repair_mrz_field(line2[8:14], line2[14], valid=_date_plausible)
+        if ok and fixed != line2[8:14]:
+            new2[8:14] = fixed
+            repaired.append("expiration_date")
+
+        if repaired:
+            return ["".join(new1), "".join(new2), lines[2]], repaired
+
+    elif fmt == "td3" and len(lines) >= 2:
+        line2 = lines[1].ljust(44)[:44]
+        new2 = list(line2)
+        repaired: list[str] = []
+
+        fixed, ok = _repair_mrz_field(line2[0:9], line2[9])
+        if ok and fixed != line2[0:9]:
+            new2[0:9] = fixed
+            repaired.append("document_number")
+
+        fixed, ok = _repair_mrz_field(line2[13:19], line2[19], valid=_date_plausible)
+        if ok and fixed != line2[13:19]:
+            new2[13:19] = fixed
+            repaired.append("date_of_birth")
+
+        fixed, ok = _repair_mrz_field(line2[21:27], line2[27], valid=_date_plausible)
+        if ok and fixed != line2[21:27]:
+            new2[21:27] = fixed
+            repaired.append("expiration_date")
+
+        fixed, ok = _repair_mrz_field(line2[28:37], line2[37])
+        if ok and fixed != line2[28:37]:
+            new2[28:37] = fixed
+            repaired.append("personal_number")
+
+        if repaired:
+            return [lines[0], "".join(new2)], repaired
+
+    return lines, []
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +692,108 @@ def _four_point_transform(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
     return cv2.warpPerspective(image, matrix, (max_width, max_height))
 
 
+# ---------------------------------------------------------------------------
+# EXIF orientation — cv2.imdecode ignores it, a portrait phone photo would be
+# processed (and OCR'd) rotated.  Parsed by hand: no Pillow dependency, since
+# python-doctr is optional and this path must not require it.
+# ---------------------------------------------------------------------------
+
+
+def _read_exif_orientation(image_bytes: bytes) -> int:
+    """EXIF orientation tag (0x0112) from a JPEG, or 1 (normal) if absent.
+
+    Walks the JPEG APPn segments to find the APP1 (0xE1) Exif payload, then
+    reads the TIFF IFD0 entry for tag 0x0112.  Phone cameras writing a
+    portrait tag (6) are the common case; mirrors (2/4/5/7) are vanishingly
+    rare but handled for completeness.  Any malformed input → 1 (no-op).
+    """
+    if not image_bytes.startswith(b"\xff\xd8"):
+        return 1
+    i = 2
+    n = len(image_bytes)
+    while i + 4 < n:
+        if image_bytes[i] != 0xFF:
+            i += 1
+            continue
+        marker = image_bytes[i + 1]
+        if marker in (0xD8, 0x01):  # SOI / TEM — no segment
+            i += 2
+            continue
+        if marker == 0xD9 or 0xD0 <= marker <= 0xD7:
+            break  # EOI / restart markers — no more segments follow
+        seg_len = (image_bytes[i + 2] << 8) | image_bytes[i + 3]
+        if seg_len < 2:
+            break
+        if marker == 0xE1:  # APP1 — Exif payload
+            return _parse_exif_tiff(image_bytes[i + 4 : i + 2 + seg_len])
+        i += 2 + seg_len
+    return 1
+
+
+def _parse_exif_tiff(app1: bytes) -> int:
+    """Read tag 0x0112 (orientation) from the TIFF block of an Exif APP1.
+
+    Layout: ``Exif\\0\\0`` magic, then a TIFF header (byte order, magic 42,
+    IFD offset), then IFD0 entries of 12 bytes each
+    (tag:2, type:2, count:4, value-or-offset:4).  Orientation is a SHORT
+    (type 3) with count 1, so its value lives inline in the 4-byte field.
+    """
+    if not app1.startswith(b"Exif\x00\x00"):
+        return 1
+    tiff = app1[6:]
+    if len(tiff) < 8:
+        return 1
+    endian = tiff[:2]
+    # int.from_bytes wants 'little'/'big' (NOT struct's '<'/'>').
+    byteorder = "little" if endian == b"II" else "big" if endian == b"MM" else None
+    if byteorder is None or tiff[2:4] != b"\x2a\x00" and tiff[2:4] != b"\x00\x2a":
+        return 1
+    ifd_offset = int.from_bytes(tiff[4:8], byteorder, signed=False)
+    if ifd_offset + 2 > len(tiff):
+        return 1
+    num_entries = int.from_bytes(tiff[ifd_offset : ifd_offset + 2], byteorder, signed=False)
+    pos = ifd_offset + 2
+    for _ in range(min(num_entries, 128)):  # hard cap — malformed EXIF can't loop forever
+        if pos + 12 > len(tiff):
+            return 1
+        tag = int.from_bytes(tiff[pos : pos + 2], byteorder, signed=False)
+        typ = int.from_bytes(tiff[pos + 2 : pos + 4], byteorder, signed=False)
+        count = int.from_bytes(tiff[pos + 4 : pos + 8], byteorder, signed=False)
+        if tag == 0x0112:
+            if typ == 3 and count == 1:  # SHORT, single value → inline
+                return int.from_bytes(tiff[pos + 8 : pos + 10], byteorder, signed=False)
+            return 1
+        pos += 12
+    return 1
+
+
+def _apply_exif_orientation(img: object, orientation: int):
+    """Rotate/flip a decoded image so it matches its EXIF orientation.
+
+    Document photos are almost always normal (1) or portrait (6/8 → ±90°).
+    Mirrored tags (2/4/5/7) are handled for completeness; unknown values are a
+    no-op.  Type is loose (``object``) because cv2/numpy are optional — this
+    is only ever called with an actual ``cv2`` image.
+    """
+    if orientation == 1:
+        return img
+    if orientation == 3:
+        return cv2.rotate(img, cv2.ROTATE_180)
+    if orientation == 6:
+        return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+    if orientation == 8:
+        return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if orientation == 2:
+        return cv2.flip(img, 1)  # horizontal mirror
+    if orientation == 4:
+        return cv2.flip(img, 0)  # vertical mirror
+    if orientation == 5:
+        return cv2.flip(cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), 1)
+    if orientation == 7:
+        return cv2.flip(cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE), 1)
+    return img
+
+
 def preprocess_image(image_bytes: bytes) -> bytes:
     """Detect document corners and apply a perspective warp for OCR.
 
@@ -604,6 +826,12 @@ def preprocess_image(image_bytes: bytes) -> bytes:
             return image_bytes
     except Exception:
         return image_bytes
+
+    # cv2.imdecode ignores EXIF orientation — a portrait phone photo (picker
+    # path) would be corner-detected and OCR'd rotated, silently killing
+    # accuracy.  Normalize before the geometry/OCR stages.  (LiveCapture
+    # frames carry no EXIF — canvas output — so this is a no-op for them.)
+    img = _apply_exif_orientation(img, _read_exif_orientation(image_bytes))
 
     original = img.copy()
 
@@ -910,8 +1138,9 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     dict
         Fields with keys: ``first_name``, ``last_name``, ``date_of_birth``,
         ``nationality``, ``gender``, ``document_number``, ``expiration_date``,
-        ``raw_text``, ``glare_detected``.  Missing/unparseable fields are
-        ``None`` — never raises.
+        ``raw_text``, ``glare_detected``, ``mrz_checksum_errors``,
+        ``mrz_repaired`` (fields auto-corrected by single-char MRZ repair).
+        Missing/unparseable fields are ``None`` — never raises.
     """
     empty = {
         "first_name": None,
@@ -927,6 +1156,7 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
         "mrz_found": False,
         "mrz_valid": None,
         "mrz_checksum_errors": [],
+        "mrz_repaired": [],
         "confidence": "low",
         # État de l'OCR lui-même (distinct de « champ vide ») : un échec du
         # moteur (modèle absent / téléchargement / inférence) doit être
@@ -968,12 +1198,31 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
         if fields and (fields["last_name"] or fields["document_number"]):
             # MRZ produced meaningful data — use it (authoritative)
             checksum_result = _validate_mrz_checksums(block["lines"], block["format"])
+            repaired_fields: list[str] = []
+            # A failed check digit is usually ONE misread character.  When a
+            # unique single-char fix restores coherence (and, for dates, a
+            # plausible value), apply it — the scan upgrades from "medium"
+            # (highlighted fields) to "high" with the corrected value.  When
+            # ambiguous, the card stays "medium" (see _repair_mrz_field).
+            if not checksum_result["valid"]:
+                repaired_lines, repaired_fields = _repair_mrz_lines(
+                    block["lines"], block["format"]
+                )
+                if repaired_fields:
+                    block["lines"] = repaired_lines
+                    fields = (
+                        _parse_td3_fields(repaired_lines)
+                        if block["format"] == "td3"
+                        else _parse_td1_fields(repaired_lines)
+                    )
+                    checksum_result = _validate_mrz_checksums(repaired_lines, block["format"])
             fields["raw_text"] = raw_text
             fields["glare_detected"] = glare_detected
             fields["mrz_source"] = True
             fields["mrz_found"] = True
             fields["mrz_valid"] = checksum_result["valid"]
             fields["mrz_checksum_errors"] = checksum_result["errors"]
+            fields["mrz_repaired"] = repaired_fields
             fields["confidence"] = _compute_confidence(
                 mrz_found=True, mrz_valid=checksum_result["valid"], mrz_source=True
             )
@@ -991,6 +1240,7 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     fields["mrz_found"] = block is not None
     fields["mrz_valid"] = None
     fields["mrz_checksum_errors"] = []
+    fields["mrz_repaired"] = []
     fields["confidence"] = _compute_confidence(
         mrz_found=False, mrz_valid=None, mrz_source=False
     )

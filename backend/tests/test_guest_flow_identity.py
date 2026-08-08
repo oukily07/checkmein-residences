@@ -235,8 +235,12 @@ class TestBookedNameGate:
         with pytest.raises(guest_flow_service.IdentityNameMismatchError):
             _confirm(db_session, residence, c2.id, "Ahmed", "Alami")
 
-    def test_empty_booked_last_name_is_ignored(self, db_session, residence, room):
-        """Hôte ne saisit qu'un prénom ('Jean') → le nom absent n'est pas comparé."""
+    def test_single_word_booking_extra_card_name_flags(self, db_session, residence, room):
+        """Hôte ne saisit qu'un seul mot ('Jean') ; la carte porte un nom de
+        famille en plus ('Jean Dupont'). Le nom réservé (un seul champ) est
+        bien couvert par la carte, mais la carte en dit plus que la réservation
+        → drapeau (pas de blocage), le host voit l'écart.
+        (Avant : le nom de famille non réservé était ignoré sans drapeau.)"""
         c = _create_checkin(db_session, residence, room, guest_name="Jean")
         _attach_document(
             db_session, residence, c.id,
@@ -244,7 +248,45 @@ class TestBookedNameGate:
         )
         checkin, mismatches = _confirm(db_session, residence, c.id, "Jean", "Dupont")
         assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
+        assert mismatches.get("booked_name") is True
+
+    def test_full_name_in_single_field_exact_match_ok(self, db_session, residence, room):
+        """Bug réel : le nom complet réservé vit dans un seul champ
+        (``guest.first_name="Carlos García"``, ``guest.last_name`` vide),
+        l'OCR le lit découpé ('CARLOS' / 'GARCIA'). Avant : la branche
+        prénom-seul comparait 'CARLOS' contre 'CARLOS GARCIA' → drapeau à
+        tort à chaque réservation. Maintenant : comparaison sur TOUT le nom
+        → OK, aucun drapeau."""
+        c = _create_checkin(db_session, residence, room, guest_name="Carlos")
+        guest = db_session.query(Guest).filter(Guest.id == c.guest_id).first()
+        # Simule un stockage « nom complet dans un seul champ » (ex. réservation
+        # importée/ancienne) : le nom de famille n'est pas isolé.
+        guest.first_name = "Carlos García"
+        guest.last_name = None
+        db_session.flush()
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "CARLOS", "last_name": "GARCIA"},
+        )
+        checkin, mismatches = _confirm(db_session, residence, c.id, "CARLOS", "GARCIA")
+        assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
         assert "booked_name" not in mismatches
+
+    def test_full_name_in_single_field_other_person_blocks(self, db_session, residence, room):
+        """Même scénario (nom complet dans un seul champ) mais carte d'un
+        tiers → le nom de famille différent ('FERNANDEZ' vs réservé 'GARCIA')
+        produit un écart net des deux côtés → BLOCAGE, pas de faille."""
+        c = _create_checkin(db_session, residence, room, guest_name="Carlos")
+        guest = db_session.query(Guest).filter(Guest.id == c.guest_id).first()
+        guest.first_name = "Carlos García"
+        guest.last_name = None
+        db_session.flush()
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "CARLOS", "last_name": "FERNANDEZ"},
+        )
+        with pytest.raises(guest_flow_service.IdentityNameMismatchError):
+            _confirm(db_session, residence, c.id, "CARLOS", "FERNANDEZ")
 
     def test_civil_title_is_neutralised(self, db_session, residence, room):
         """'M. Dupont' réservé → le titre 'M.' est ignoré, 'Dupont' comparé."""
@@ -314,6 +356,99 @@ class TestBookedNameGate:
         checkin, mismatches = _confirm(db_session, residence, c.id, "JEAN PIERRE", "DUPONT")
         assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
         assert mismatches.get("booked_name") is True
+
+    def test_override_name_gate_allows_mismatch_but_flags(self, db_session, residence, room):
+        """Quand un guest clique explicitement « Continuer quand même » pour un nom différent,
+        le portail le laisse confirmer quand même (statut vérifié), mais le document
+        est marqué mismatch (l'hôte voit l'écart)."""
+        from app.schemas.checkin import IdentityConfirmInput
+        c = _create_checkin(db_session, residence, room, guest_name="Jean Dupont")
+        doc = _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "Ahmed", "last_name": "Alami"},
+        )
+        payload = IdentityConfirmInput(
+            first_name="Ahmed",
+            last_name="Alami",
+            override_name_gate=True,
+        )
+        checkin, mismatches = guest_flow_service.confirm_identity(
+            db_session, residence.id, c.id, payload,
+        )
+        assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
+        assert mismatches.get("booked_name") is True
+        db_session.refresh(doc)
+        assert doc.mismatch_fields == {"booked_name": True}
+
+    def test_override_name_gate_false_blocks(self, db_session, residence, room):
+        """Le comportement par défaut (override_name_gate=false) bloque quand le nom est différent."""
+        from app.schemas.checkin import IdentityConfirmInput
+        c = _create_checkin(db_session, residence, room, guest_name="Jean Dupont")
+        doc = _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "Ahmed", "last_name": "Alami"},
+        )
+        payload = IdentityConfirmInput(
+            first_name="Ahmed",
+            last_name="Alami",
+            override_name_gate=False,
+        )
+        with pytest.raises(guest_flow_service.IdentityNameMismatchError):
+            guest_flow_service.confirm_identity(db_session, residence.id, c.id, payload)
+        db_session.refresh(c)
+        assert c.status == CheckInStatus.LINK_SENT
+        assert doc.mismatch_fields == {"booked_name": True}
+
+
+class TestMoroccanNameParticles:
+    def test_merged_arabic_particle_matches(self, db_session, residence, room):
+        """L'OCR lit 'BENALI' en UN mot là où l'hôte a saisi 'Ben Ali' :
+        la particule est découpée symétriquement des deux côtés → identité
+        vérifiée, aucun faux blocage (ni drapeau)."""
+        c = _create_checkin(db_session, residence, room, guest_name="Ahmed Ben Ali")
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "AHMED", "last_name": "BENALI"},
+        )
+        checkin, mismatches = _confirm(db_session, residence, c.id, "AHMED", "BENALI")
+        assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
+        assert "booked_name" not in mismatches
+
+    def test_particle_difference_flags_not_blocks(self, db_session, residence, room):
+        """Carte 'EL AMRANI' vs réservé 'Amrani' : la particule 'EL' en plus ne
+        bloque pas (même famille) — elle drape l'écart pour l'hôte."""
+        c = _create_checkin(db_session, residence, room, guest_name="Mohamed Amrani")
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "MOHAMED", "last_name": "EL AMRANI"},
+        )
+        checkin, mismatches = _confirm(db_session, residence, c.id, "MOHAMED", "EL AMRANI")
+        assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
+        assert mismatches.get("booked_name") is True
+
+    def test_particle_does_not_mask_different_family(self, db_session, residence, room):
+        """Alami vs Amrani — des familles différentes malgré des particules
+        proches ('al-' / 'am-') → blocage, la particule ne crée pas de faille."""
+        c = _create_checkin(db_session, residence, room, guest_name="Mohamed Alami")
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "MOHAMED", "last_name": "EL AMRANI"},
+        )
+        with pytest.raises(guest_flow_service.IdentityNameMismatchError):
+            _confirm(db_session, residence, c.id, "MOHAMED", "EL AMRANI")
+
+    def test_particle_alone_never_blocks_discriminant(self, db_session, residence, room):
+        """Réservé 'BEN ALI' avec le nom de famille explicite, OCR 'BENALI' :
+        le discriminant « famille scannée absente du réservé » saute la
+        particule 'ben' et voit 'ali' couvert → pas de blocage."""
+        c = _create_checkin(db_session, residence, room, guest_name="Karim Ben Ali")
+        _attach_document(
+            db_session, residence, c.id,
+            {"first_name": "KARIM", "last_name": "BENALI"},
+        )
+        checkin, mismatches = _confirm(db_session, residence, c.id, "KARIM", "BENALI")
+        assert checkin.status == CheckInStatus.IDENTITY_VERIFIED
+        assert "booked_name" not in mismatches
 
 
 class TestIdentityDocumentRequiredGuard:

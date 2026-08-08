@@ -25,7 +25,7 @@
   "ocr_error_model_download_failed": "le modèle d'analyse n'a pas pu être téléchargé",
   "ocr_error_model_load_failed": "le chargement du modèle d'analyse a échoué",
   "ocr_error_inference_failed": "une erreur est survenue pendant l'analyse de la photo",
-  "step_identity_ocr_timeout": "Le serveur met trop de temps à répondre. Le premier scan peut être lent (chargement du modèle) — réessayez, ou saisissez vos informations manuellement.",
+  "step_identity_ocr_timeout": "Le serveur met trop de temps à répondre. Le premier scan peut être lent (chargement du modèle) — veuillez réessayer la photo.",
   "step_identity_storage_error": "La photo n'a pas pu être enregistrée — veuillez réessayer.",
   "step_identity_name_mismatch": "Le nom sur votre pièce d'identité ne correspond pas au nom de la réservation. Utilisez la carte de la personne réservée, ou contactez la résidence.",
   "step_identity_photo_tips_title": "📸 Conseils photo",
@@ -42,6 +42,7 @@
   "step_identity_corrected": "✓ Corrigé",
   "step_identity_enter_manually": "Saisissez vos informations manuellement",
   "step_identity_checksum_field_error": "⚠ Le scan a eu du mal à lire ce champ — vérifiez-le attentivement",
+  "step_identity_photo_preview": "Votre carte — photo conservée (obligation légale)",
 
   "step_identity_tutorial_title": "Comment bien prendre la photo",
   "step_identity_tutorial_corners": "Les quatre coins doivent être visibles dans le cadre",
@@ -117,10 +118,14 @@
   "step_identity_back_capture_title": "✓ Recto scanné — capturez maintenant le VERSO",
   "step_identity_back_capture_hint": "Retournez votre carte d'identité pour scanner la face arrière (celle avec le code-barres / MRZ).",
   "step_identity_scan_back": "Scanner le verso",
-  "step_identity_skip_back": "Ignorer le verso (passez à la confirmation)",
   "step_identity_mismatch_title": "Certaines informations ne correspondent pas à votre document",
   "step_identity_mismatch_hint": "Les champs surlignés ci-dessous diffèrent de ce que nous avons lu sur votre pièce d'identité. Vous pouvez les corriger, ou continuer quand même — cela ne bloquera pas votre enregistrement.",
   "step_identity_continue_anyway": "Continuer quand même",
+  "step_identity_name_mismatch_continuation_hint": "Votre pièce d'identité ne porte pas exactement le même nom que la réservation. Si vous continuez quand même, l'équipe de la résidence sera alertée pour vérifier manuellement.",
+  "step_identity_document_required": "Les photos de votre pièce d'identité (recto et verso) sont obligatoires — exigence légale. Prenez les deux faces en photo ; si l'analyse ne lit pas la carte, vous pourrez saisir vos informations manuellement.",
+  "step_identity_ocr_progress_1": "Analyse en cours… toujours en traitement",
+  "step_identity_ocr_progress_2": "L'analyse peut prendre un moment la première fois… merci de patienter",
+  "step_identity_ocr_progress_3": "Presque terminé… merci de rester sur cette page",
 
   "saving": "Enregistrement...",
 

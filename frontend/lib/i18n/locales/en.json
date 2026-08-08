@@ -25,7 +25,7 @@
   "ocr_error_model_download_failed": "the scanning model could not be downloaded",
   "ocr_error_model_load_failed": "loading the scanning model failed",
   "ocr_error_inference_failed": "an error occurred while scanning the photo",
-  "step_identity_ocr_timeout": "The server is taking too long to respond. The first scan can be slow (model loading) — try again, or enter your information manually.",
+  "step_identity_ocr_timeout": "The server is taking too long to respond. The first scan can be slow (model loading) — please retry the photo.",
   "step_identity_storage_error": "The photo could not be saved — please try again.",
   "step_identity_name_mismatch": "The name on your ID doesn't match the name on the reservation. Use the ID of the person booked, or contact the residence.",
   "step_identity_photo_tips_title": "📸 Quick tips",
@@ -42,6 +42,7 @@
   "step_identity_corrected": "✓ Corrected",
   "step_identity_enter_manually": "Enter your details manually",
   "step_identity_checksum_field_error": "⚠ The scan had trouble reading this field — please verify it carefully",
+  "step_identity_photo_preview": "Your ID — photo kept on file (legal requirement)",
 
   "step_identity_tutorial_title": "How to take a good photo",
   "step_identity_tutorial_corners": "Fit all four corners in the frame",
@@ -117,10 +118,14 @@
   "step_identity_back_capture_title": "✓ Front scanned — now capture the BACK",
   "step_identity_back_capture_hint": "Turn your ID over to scan the back (the side with the barcode / MRZ).",
   "step_identity_scan_back": "Scan the back",
-  "step_identity_skip_back": "Skip the back (go to confirmation)",
   "step_identity_mismatch_title": "Some details don't match your document",
   "step_identity_mismatch_hint": "The fields highlighted below differ from what we read on your ID. You can correct them, or continue anyway — it won't block your check-in.",
   "step_identity_continue_anyway": "Continue anyway",
+  "step_identity_name_mismatch_continuation_hint": "Your ID doesn't show exactly the same name as the reservation. If you continue anyway, the residence team will be alerted to check it manually.",
+  "step_identity_document_required": "Photos of your ID card (front and back) are required — legal requirement. Take both sides in photo; if the analysis can't read the card, you'll be able to enter your information manually.",
+  "step_identity_ocr_progress_1": "Analyzing… still processing",
+  "step_identity_ocr_progress_2": "The first scan can take a moment… please wait",
+  "step_identity_ocr_progress_3": "Almost done… please stay on this page",
 
   "saving": "Saving...",
 

@@ -30,6 +30,47 @@ const ASPECT_RATIO_VALUES = { passport: 1.42, national_id: 1.59 } as const;
 // or wall never counts.
 const GOOD_FRAMES_NEEDED = 3; // ~1.2 s stable document
 const MIN_AUTO_CAPTURE_DELAY_MS = 1500;
+const MAX_CAPTURE_PX = 2048;
+
+/** Nombre de frames « ready » consécutives mises en tampon pendant le compte à
+ *  rebours de la capture auto. Au déclenchement, c'est la PLUS NETTE (plus
+ *  grande laplacianVariance) qui est émise — pas la frame à l'instant du
+ *  déclenchement, qui peut tomber au milieu d'un mouvement de main. */
+const BEST_FRAME_BUFFER = 4;
+
+type BufferedFrame = { quality: QualityResult; canvas: HTMLCanvasElement };
+
+/** Dessine la frame vidéo courante sur un canvas neuf, à la résolution de
+ *  capture (longueur max 2048 px — même dimensionnement qu'avant). */
+function drawFrameToCanvas(video: HTMLVideoElement | null): HTMLCanvasElement | null {
+  if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+    return null;
+  }
+
+  let cw = video.videoWidth;
+  let ch = video.videoHeight;
+  if (Math.max(cw, ch) > MAX_CAPTURE_PX) {
+    const s = MAX_CAPTURE_PX / Math.max(cw, ch);
+    cw = Math.round(cw * s);
+    ch = Math.round(ch * s);
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, cw, ch);
+  return canvas;
+}
+
+/** Frame la plus nette du tampon (par laplacianVariance). */
+function pickBestFrame(frames: BufferedFrame[]): BufferedFrame | null {
+  if (frames.length === 0) return null;
+  return frames.reduce((best, f) =>
+    f.quality.laplacianVariance > best.quality.laplacianVariance ? f : best
+  );
+}
 
 export default function LiveCapture({ documentType, onCapture, onFallback }: LiveCaptureProps) {
   const { t } = useI18n();
@@ -53,6 +94,7 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
   const autoCaptureFiredRef = useRef(false);
   const qualityRef = useRef<QualityResult | null>(null);
   const cameraReadyAtRef = useRef(0);
+  const frameBufferRef = useRef<BufferedFrame[]>([]);
 
   // ----- Camera setup ------------------------------------------------------
   useEffect(() => {
@@ -122,6 +164,8 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
       // GOOD_FRAMES_NEEDED consecutive checks (stability) AND after the
       // autofocus settle delay.  "Ready" already requires the card's
       // edges/corners to be visible — an empty desk or wall never counts.
+      // Each counted frame is snapshotted into a rolling buffer; at fire time
+      // the SHARPEST one is emitted (best-of-N), not the live frame.
       const elapsed = performance.now() - cameraReadyAtRef.current;
       if (
         result.ready &&
@@ -129,12 +173,25 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
         elapsed >= MIN_AUTO_CAPTURE_DELAY_MS
       ) {
         goodFrameCountRef.current++;
+        const snap = drawFrameToCanvas(video);
+        if (snap) {
+          frameBufferRef.current.push({ quality: result, canvas: snap });
+          if (frameBufferRef.current.length > BEST_FRAME_BUFFER) {
+            frameBufferRef.current.shift();
+          }
+        }
         if (goodFrameCountRef.current >= GOOD_FRAMES_NEEDED) {
           autoCaptureFiredRef.current = true;
-          capture();
+          const best = pickBestFrame(frameBufferRef.current);
+          if (best) {
+            emitFromCanvas(best.canvas, best.quality);
+          } else {
+            capture(); // tampon vide (imprévu) → frame live
+          }
         }
       } else {
         goodFrameCountRef.current = 0;
+        frameBufferRef.current = [];
       }
     }, CHECK_INTERVAL_MS);
 
@@ -163,51 +220,41 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
     }
   }
 
-  const MAX_CAPTURE_PX = 2048;
+  /** Encoder un canvas en JPEG et le remettre au parent. Marque la capture
+   *  comme faite (bloque le bouton manuel ET la re-capture auto) puis arrête
+   *  le flux. La frame live de capture manuelle est dessinée via
+   *  drawFrameToCanvas ; la frame auto passe par pickBestFrame. */
+  const emitFromCanvas = useCallback(
+    (canvas: HTMLCanvasElement, quality?: CaptureQuality | null) => {
+      capturedRef.current = true;
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) return;
+          const file = new File([blob], "capture.jpg", { type: "image/jpeg" });
+          frameBufferRef.current = [];
+          stopStream();
+          // Passe le dernier snapshot de qualité pour que le backend puisse
+          // journaliser la laplacianVariance (calibration des seuils).
+          onCapture(file, quality ?? qualityRef.current);
+        },
+        "image/jpeg",
+        0.9,
+      );
+    },
+    [onCapture],
+  );
 
   const capture = useCallback(() => {
     if (capturedRef.current) return;
     capturedRef.current = true;
 
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (!video.videoWidth || !video.videoHeight || video.readyState < 2) {
+    const canvas = drawFrameToCanvas(videoRef.current);
+    if (!canvas) {
       capturedRef.current = false;
       return;
     }
-
-    let cw = video.videoWidth;
-    let ch = video.videoHeight;
-    if (Math.max(cw, ch) > MAX_CAPTURE_PX) {
-      const s = MAX_CAPTURE_PX / Math.max(cw, ch);
-      cw = Math.round(cw * s);
-      ch = Math.round(ch * s);
-    }
-
-    const captureCanvas = document.createElement("canvas");
-    captureCanvas.width = cw;
-    captureCanvas.height = ch;
-    const ctx = captureCanvas.getContext("2d");
-    if (!ctx) {
-      capturedRef.current = false;
-      return;
-    }
-
-    ctx.drawImage(video, 0, 0, cw, ch);
-    captureCanvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        const file = new File([blob], "capture.jpg", { type: "image/jpeg" });
-        stopStream();
-        // Pass the latest quality snapshot so the backend can log
-        // laplacianVariance for threshold calibration.
-        onCapture(file, qualityRef.current);
-      },
-      "image/jpeg",
-      0.9,
-    );
-  }, [onCapture]);
+    emitFromCanvas(canvas);
+  }, [emitFromCanvas]);
 
   const handleFallback = useCallback(() => {
     stopStream();
