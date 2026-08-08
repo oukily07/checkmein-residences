@@ -47,7 +47,9 @@ def _whatsapp_disabled_by_default(monkeypatch):
 
 @pytest.fixture(scope="session")
 def cnie_recto_bytes() -> bytes:
-    return (FIXTURES_DIR / "cnie_maroc_recto.png").read_bytes()
+    # Le recto de la CNIE test a été renommé/remplacé par cnie.jpg (la version
+    # png cnie_maroc_recto.png a été retirée du dépôt).
+    return (FIXTURES_DIR / "cnie.jpg").read_bytes()
 
 
 @pytest.fixture(scope="session")
