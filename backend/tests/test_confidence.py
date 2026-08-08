@@ -7,7 +7,9 @@ tous les champs attendus (notamment ``confidence`` et ``mrz_checksum_errors``).
 
 import pytest
 
+from app.services import ocr_service
 from app.services.ocr_service import (
+    _classify_ocr_error,
     _compute_confidence,
     extract_identity_fields,
 )
@@ -52,6 +54,9 @@ REQUIRED_KEYS = [
     "raw_text", "glare_detected",
     "mrz_source", "mrz_found", "mrz_valid", "mrz_checksum_errors",
     "confidence",
+    # État explicite de l'OCR (échec du moteur ≠ champ vide) — ajouté pour que
+    # le client puisse afficher « pourquoi » au lieu d'un retour vide muet.
+    "ocr_ok", "ocr_error_code", "ocr_error",
 ]
 
 
@@ -95,12 +100,74 @@ class TestOcrResultStructure:
         assert isinstance(result["mrz_checksum_errors"], list)
 
     def test_empty_result_on_corrupt_bytes(self):
-        """Des bytes invalides → pas d'erreur, juste des champs vides + low."""
+        """Des bytes invalides → on ne les confond PAS avec un « document lu
+        sans rien » : l'engin OCR ne peut pas les traiter, donc ```ocr_ok=False```
+        (le client affichera une erreur explicite). Les champs restent None,
+        le statut n'est PAS publié (aucune 500)."""
         result = extract_identity_fields(b"\x00\xff\x00\xff", "passport")
         assert result["confidence"] == "low"
         assert result["mrz_source"] is False
         assert result["mrz_found"] is False
+        assert result["ocr_ok"] is False          # l'analyse a réellement échoué
+        assert result["ocr_error_code"] in (      # cause catégorisée
+            "model_unavailable", "model_download_failed", "model_load_failed", "inference_failed",
+        )
         assert all(result[k] is None for k in [
             "first_name", "last_name", "date_of_birth", "nationality",
             "gender", "document_number", "expiration_date",
         ])
+
+
+# ===========================================================================
+# Échec EXPLICITE de l'OCR — le client doit savoir POURQUOI
+# ===========================================================================
+
+
+class TestClassifyOcrError:
+    """Classification d'une exception OCR en (code, message) stable."""
+
+    def test_import_error(self):
+        code, msg = _classify_ocr_error(ImportError("no module named 'doctr'"))
+        assert code == "model_unavailable"
+        assert msg
+
+    def test_doctr_not_installed_runtime_error(self):
+        code, _ = _classify_ocr_error(RuntimeError("python-doctr is not installed"))
+        assert code == "model_unavailable"
+
+    def test_model_load_failed(self):
+        code, _ = _classify_ocr_error(RuntimeError("CUDA out of memory"))
+        assert code == "model_load_failed"
+
+    def test_download_failed_timeout(self):
+        code, _ = _classify_ocr_error(TimeoutError("weight download timed out"))
+        assert code == "model_download_failed"
+
+    def test_unknown_inference_error(self):
+        code, _ = _classify_ocr_error(ValueError("boom"))
+        assert code == "inference_failed"
+
+
+class TestOcrExplicitErrorOnFailure:
+    """Quand le moteur OCR échoue, le retour le signale (pas un vide muet)."""
+
+    def test_runtime_failure_sets_ocr_ok_false(self, monkeypatch):
+        """```_run_doctr`` lève (ex. torch absent sur Railway) → le retour
+        expose ```ocr_ok=False``` + un code de cause, pour que le client
+        affiche un message clair au lieu du « analyse puis rien » d'avant."""
+        def _boom(_image_bytes):
+            raise ImportError("no module named 'torch'")
+
+        monkeypatch.setattr(ocr_service, "_run_doctr", _boom)
+        result = extract_identity_fields(b"\xff\xd8\xff\xe0 FAKEJPEG", "national_id")
+        assert result["ocr_ok"] is False
+        assert result["ocr_error_code"] == "model_unavailable"
+        assert result["ocr_error"]
+        assert result["confidence"] == "low"
+
+    def test_success_sets_ocr_ok_true(self, cnie_recto_bytes):
+        """Sur un scan réussi, ```ocr_ok=True``` et aucune erreur."""
+        result = extract_identity_fields(cnie_recto_bytes, "national_id")
+        assert result["ocr_ok"] is True
+        assert result["ocr_error_code"] is None
+        assert result["ocr_error"] is None

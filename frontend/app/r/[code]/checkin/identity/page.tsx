@@ -58,6 +58,11 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
   const [extracted, setExtracted] = useState<OcrResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Échec EXPLICITE de l'OCR serveur (modèle absent / téléchargement /
+  // inférence) — distingué de « champ vide » (low confidence). Bannière
+  // persistante : le guest comprend POURQUOI rien n'a été extrait, et sait
+  // qu'il peut saisir manuellement. Effacée uniquement au retake.
+  const [ocrError, setOcrError] = useState<string | null>(null);
   const [mismatchFields, setMismatchFields] = useState<Record<string, boolean> | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, string | null>>({});
   const [correctedFields, setCorrectedFields] = useState<Set<string>>(new Set());
@@ -112,6 +117,18 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     expiration_date: t("field_expiration_date"),
   };
 
+  // Traduit le code d'erreur OCR renvoyé par le backend en raison lisible
+  // pour le guest. Repli : message serveur brut, puis message générique.
+  function ocrErrorReason(code: string | null | undefined, fallback: string | null | undefined): string {
+    const map: Record<string, string> = {
+      model_unavailable: t("ocr_error_model_unavailable"),
+      model_download_failed: t("ocr_error_model_download_failed"),
+      model_load_failed: t("ocr_error_model_load_failed"),
+      inference_failed: t("ocr_error_inference_failed"),
+    };
+    return (code && map[code]) ?? fallback ?? t("ocr_error_inference_failed");
+  }
+
   async function handleUpload(capturedFile?: File, quality?: { laplacianVariance?: number; sharpness?: string; brightness?: string } | null, uploadSide?: string) {
     const fileToUpload = capturedFile ?? file;
     if (!fileToUpload) return;
@@ -137,6 +154,17 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
 
     try {
       const result = await api.uploadIdentity(checkinId, docType, fileToUpload, quality ?? undefined, side, params.code) as OcrResult;
+
+      if (result.ocr_ok === false) {
+        // OCR serveur en échec EXPLICITE (pas juste « aucun champ lu »).
+        // Bannière persistante qui explique pourquoi — l'écran suivant reste
+        // accessible (saisie manuelle possible).
+        setOcrError(t("step_identity_ocr_failed", { reason: ocrErrorReason(result.ocr_error_code, result.ocr_error) }));
+      } else {
+        // Analyse lancée et terminée (même si aucun champ extrait → low
+        // confidence, l'écran de confirmation le gère déjà).
+        setOcrError(null);
+      }
 
       if (side === "back") {
         // Stocker le résultat verso
@@ -164,6 +192,14 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
         setError(t("checkin_link_expired"));
       } else if (e instanceof Error && "status" in e && (e as any).status === 413) {
         setError(t("step_identity_file_too_large"));
+      } else if (e instanceof Error && "status" in e && (e as any).status === 408) {
+        // Timeout client (120 s) : le serveur n'a pas répondu à temps — on
+        // l'explique au lieu du spinner infini d'avant (« aucun output »).
+        setError(t("step_identity_ocr_timeout"));
+      } else if (e instanceof Error && "status" in e && (e as any).status === 502) {
+        // L'analyse a réussi mais l'image n'a pas pu être enregistrée
+        // (stockage Supabase indisponible) — erreur infra, pas du client.
+        setError(t("step_identity_storage_error"));
       } else {
         setError(t("step_identity_upload_error"));
       }
@@ -337,6 +373,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
     setSuggestions({});
     setCorrectedFields(new Set());
     setError(null);
+    setOcrError(null);
     setFrontResult(null);
     setBackResult(null);
     setPhase("select");
@@ -374,6 +411,17 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
             </svg>
             <span>{error}</span>
+          </div>
+        )}
+
+        {/* Échec EXPLICITE de l'analyse OCR — persistant sur toutes les phases
+            (le guest doit savoir POURQUOI les champs peuvent être vides). */}
+        {ocrError && (
+          <div className="mb-4 flex items-start gap-2.5 text-brass-dark text-sm bg-brass/5 rounded-seal-sm px-4 py-3 border border-brass/30 animate-rise">
+            <svg aria-hidden="true" className="w-5 h-5 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+            </svg>
+            <span>{ocrError}</span>
           </div>
         )}
 

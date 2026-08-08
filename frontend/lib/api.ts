@@ -329,6 +329,14 @@ export interface OcrResult {
   mrz_valid: boolean | null;
   mrz_checksum_errors: string[];
   confidence: "high" | "medium" | "low";
+  // État de l'OCR côté serveur (envoyé par le backend depuis la version
+  // « erreurs OCR explicites »). ``ocr_ok=false`` ⇒ le moteur d'analyse a
+  // échoué (modèle absent / téléchargement / inférence) : ``ocr_error_code``
+  // et ``ocr_error`` expliquent POURQUOI, pour un message client clair au
+  // lieu du retour vide silencieux d'avant. Absents sur les anciens résultats.
+  ocr_ok?: boolean;
+  ocr_error_code?: string | null;
+  ocr_error?: string | null;
 }
 
 export interface BookingPublicOut {
@@ -391,12 +399,34 @@ export const api = {
       form.append("capture_brightness", quality.brightness ?? "ok");
     }
     const qs = token ? `?token=${encodeURIComponent(token)}` : "";
-    const res = await fetch(`${API_URL}/checkins/public/${checkinId}/identity${qs}`, { method: "POST", body: form });
-    if (!res.ok) {
-      const body = await res.text();
-      throw new ApiError(res.status, body);
+    // Timeout généreux (120 s) : le premier scan charge le modèle OCR
+    // (téléchargement + inférence, 10-60 s sur Railway). Sans ce garde-fou,
+    // un serveur lent/indisponible laissait le guest sur « Analyse en cours… »
+    // pour toujours — AUCUN output, aucun message. À 120 s on coupe et on
+    // lève une erreur explicite (statut 408 → message client dédié).
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120_000);
+    try {
+      const res = await fetch(`${API_URL}/checkins/public/${checkinId}/identity${qs}`, {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new ApiError(res.status, body);
+      }
+      return res.json() as Promise<OcrResult>;
+    } catch (e) {
+      if (controller.signal.aborted) {
+        // AbortController a coupé la requête → timeout serveur, pas une
+        // erreur réseau classique : on la distingue pour le message client.
+        throw new ApiError(408, "OCR request timed out");
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
-    return res.json() as Promise<OcrResult>;
   },
 
   confirmIdentity: (

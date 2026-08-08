@@ -853,6 +853,35 @@ def _compute_confidence(mrz_found: bool, mrz_valid: bool | None, mrz_source: boo
 
 
 # ---------------------------------------------------------------------------
+# Classification des erreurs OCR (pour un message client explicite)
+# ---------------------------------------------------------------------------
+
+def _classify_ocr_error(exc: Exception) -> tuple[str, str]:
+    """Catégorise une exception d'OCR en ``(code, message_fr)``.
+
+    Le ``code`` est stable — le frontend le traduit dans la langue du client.
+    Le ``message`` est le repli lisible si le frontend ne connaît pas le code.
+    Jusqu'ici ``extract_identity_fields`` avalait toute erreur et renvoyait
+    des champs vides SANS explication : le guest voyait « l'analyse démarre »
+    puis rien. On distingue les causes pour pouvoir dire POURQUOI :
+
+    - moteur absent (``ImportError``) — doctr/torch non installés
+    - téléchargement des poids échoué (``OSError``/``TimeoutError``, réseau)
+    - chargement du modèle échoué (``RuntimeError`` — OOM, architecture…)
+    - erreur d'inférence (toute autre exception pendant le run)
+    """
+    if isinstance(exc, ImportError):
+        return "model_unavailable", "le moteur d'analyse (OCR) n'est pas installé sur le serveur"
+    if isinstance(exc, RuntimeError):
+        if "python-doctr is not installed" in str(exc):
+            return "model_unavailable", "le moteur d'analyse (OCR) n'est pas installé sur le serveur"
+        return "model_load_failed", "le chargement du modèle d'analyse a échoué"
+    if isinstance(exc, (OSError, TimeoutError)):
+        return "model_download_failed", "le téléchargement du modèle d'analyse a échoué"
+    return "inference_failed", "une erreur est survenue pendant l'analyse de la photo"
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
@@ -899,6 +928,12 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
         "mrz_valid": None,
         "mrz_checksum_errors": [],
         "confidence": "low",
+        # État de l'OCR lui-même (distinct de « champ vide ») : un échec du
+        # moteur (modèle absent / téléchargement / inférence) doit être
+        # EXPLICITE pour le client, pas un simple retour vide silencieux.
+        "ocr_ok": True,
+        "ocr_error_code": None,
+        "ocr_error": None,
     }
 
     preprocessed = preprocess_image(image_bytes)
@@ -911,8 +946,12 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     try:
         raw_text = _run_doctr(preprocessed)
     except Exception as e:  # noqa: BLE001 - OCR failures must never break check-in
-        logger.warning("OCR extraction failed, falling back to empty fields: %s", e)
+        code, message = _classify_ocr_error(e)
+        logger.warning("OCR extraction failed (code=%s), returning explicit error: %s", code, e)
         empty["glare_detected"] = glare_detected
+        empty["ocr_ok"] = False
+        empty["ocr_error_code"] = code
+        empty["ocr_error"] = message
         return empty
 
     # --- MRZ-first strategy ---
@@ -938,6 +977,9 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
             fields["confidence"] = _compute_confidence(
                 mrz_found=True, mrz_valid=checksum_result["valid"], mrz_source=True
             )
+            fields["ocr_ok"] = True
+            fields["ocr_error_code"] = None
+            fields["ocr_error"] = None
             return fields
 
     # --- Fallback to heuristic parser ---
@@ -952,4 +994,7 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     fields["confidence"] = _compute_confidence(
         mrz_found=False, mrz_valid=None, mrz_source=False
     )
+    fields["ocr_ok"] = True
+    fields["ocr_error_code"] = None
+    fields["ocr_error"] = None
     return fields

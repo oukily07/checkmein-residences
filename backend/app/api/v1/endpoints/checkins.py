@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import logging
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
@@ -24,6 +25,8 @@ from app.services import booking_service, guest_flow_service, notification_servi
 _MAX_IDENTITY_FILE_SIZE = 10 * 1024 * 1024
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 def _get_checkin_or_404(db: Session, checkin_id: uuid.UUID) -> CheckIn:
@@ -152,6 +155,16 @@ async def public_upload_identity(
         raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:  # noqa: BLE001 — échec stockage/DB après un OCR réussi
+        # L'OCR a déjà tourné : ce qui reste peut échouer, c'est l'enregistrement
+        # de l'image (Supabase indisponible) ou la transaction. Sans ce catch ce
+        # serait un 500 sans détail → le guest verrait « analyse » puis un
+        # échec muet. 502 = problème d'infrastructure, pas du payload client.
+        logger.warning("Identity document storage failed for checkin=%s: %s", checkin_id, e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="La photo n'a pas pu être enregistrée — veuillez réessayer",
+        ) from e
 
     # returned so the frontend can pre-fill the confirmation screen (Step 4)
     return ocr_result
