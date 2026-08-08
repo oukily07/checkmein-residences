@@ -232,7 +232,8 @@ def _token_ratio(token: str, candidates: list[str]) -> float:
 
 
 def _compare_name_field(source_tokens: list[str], booked_tokens: list[str], field: str) -> tuple[str, str | None]:
-    """Compare un champ de nom (prénom OU nom) mot par mot.
+    """Compare un ensemble de mots d'un nom (le nom complet, quel que soit le
+    découpage prénom/nom) mot par mot.
 
     Tolère une petite typo (≤ ``_MAX_NORMALISED_DISTANCE_RATIO``) et un nom
     composé découpé autrement. Un écart net des DEUX côtés → blocage ; un mot
@@ -268,22 +269,25 @@ def _evaluate_booked_name_gate(
     L'OCR (lecture du document physique) est la référence prioritaire ; si un
     champ n'a pas été lu, on retombe sur la saisie du voyageur (payload).
 
+    Le nom réservé est confronté comme UN SEUL ensemble de mots, quel que soit
+    son découpage prénom/nom : à la réservation le nom complet peut vivre dans
+    un seul champ (``guest.last_name`` reste vide), et l'OCR lit la carte avec
+    un découpage qui n'est pas garanti d'être le même. Distinguer prénom/nom
+    côté réservé faisait tomber la comparaison dans une branche partielle qui
+    drapeau un nom pourtant identique (le prénom scanné comparé au nom complet
+    réservé). On compare donc toujours TOUS les mots des deux côtés.
+
     Renvoie ``("ok"|"flag"|"block", champ)`` :
-      - ``ok``    → même nom après normalisation
+      - ``ok``    → tous les mots du nom scanné sont couverts par le réservé
       - ``flag``  → écart faible (≤ ``_MAX_NORMALISED_DISTANCE_RATIO``) — typo
         OCR probable, ou nom composé lu en partie / avec un prénom en plus ou
         en moins → confirme mais signale au host
-      - ``block`` → la carte n'est pas celle du voyageur réservé (un mot du
-        nom de famille scanné absent du réservé, ou écart net des deux côtés)
-
-    Un champ réservé vide (ex. nom de famille non fourni) est ignoré : seule
-    la partie du nom que l'hôte a réellement fournie est confrontée à la
-    carte.
+      - ``block`` → la carte n'est pas celle du voyageur réservé (écart net
+        des deux côtés, ou nom de famille scanné absent du réservé)
 
     Les noms composés sont tolérés quel que soit le découpage OU l'ordre :
     « Mohamed El Amrani » réservé et « MOHAMED EL AMRANI » comme
-    « EL AMRANI MOHAMED » lus désignent la même personne. Le nom de famille
-    reste discriminant : un mot du nom scanné absent du réservé bloque.
+    « EL AMRANI MOHAMED » lus désignent la même personne.
     """
     booked_first_norm = _normalise_name(booked_first)
     booked_last_norm = _normalise_name(booked_last)
@@ -293,26 +297,26 @@ def _evaluate_booked_name_gate(
     if not booked_first_norm and not booked_last_norm:
         return ("ok", None)  # aucune référence réservée
 
-    # Nom complet réservé → comparer TOUT le nom scanné : les champs de l'OCR
-    # peuvent être découpés ou inversés différemment du nom saisi par l'hôte.
-    if booked_first_norm and booked_last_norm:
-        booked_tokens = _name_to_tokens(booked_first) + _name_to_tokens(booked_last)
-        src_tokens = _name_to_tokens(src_first) + _name_to_tokens(src_last)
+    # TOUS les mots réservés + TOUS les mots scannés — peu importe le
+    # découpage prénom/nom de part et d'autre.
+    booked_tokens = _name_to_tokens(booked_first) + _name_to_tokens(booked_last)
+    src_tokens = _name_to_tokens(src_first) + _name_to_tokens(src_last)
 
-        # Un mot du NOM DE FAMILLE scanné absent du réservé = autre famille.
-        # (Le prénom est moins discriminant : un prénom composé lu en plus ou
-        # en moins ne bloque pas — drapeau.)
+    if not booked_tokens or not src_tokens:
+        return ("ok", None)  # référence réservée ou lecture vide → rien à confronter
+
+    # Nom de famille EXPLICITEMENT réservé → discriminant : un mot de la
+    # famille scannée absent du nom complet réservé = autre famille, blocage.
+    # (Le prénom est moins discriminant : un prénom composé lu en plus ou en
+    # moins ne bloque pas — drapeau. Quand le nom complet vit dans un seul
+    # champ, on ne peut pas isoler la famille → la comparaison d'ensemble
+    # ci-dessous reste discriminante sur l'écart net des DEUX côtés.)
+    if booked_last_norm:
         for t in _name_to_tokens(src_last):
             if _token_ratio(t, booked_tokens) > _MAX_NORMALISED_DISTANCE_RATIO:
-                return ("block", "last_name")
+                return ("block", "full_name")
 
-        return _compare_name_field(src_tokens, booked_tokens, "first_name")
-
-    # Seul un des deux champs a été réservé : le champ absent n'est pas une
-    # référence — on ne compare que le champ fourni par l'hôte.
-    if booked_first_norm:
-        return _compare_name_field(_name_to_tokens(src_first), _name_to_tokens(booked_first), "first_name")
-    return _compare_name_field(_name_to_tokens(src_last), _name_to_tokens(booked_last), "last_name")
+    return _compare_name_field(src_tokens, booked_tokens, "full_name")
 
 
 def confirm_identity(
