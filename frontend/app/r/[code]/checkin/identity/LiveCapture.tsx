@@ -18,6 +18,18 @@ interface LiveCaptureProps {
 
 const CHECK_INTERVAL_MS = 400;
 const ASPECT_RATIOS = { passport: "1.42 / 1", national_id: "1.59 / 1" } as const;
+/** Numeric card ratios for document detection (same shapes as ASPECT_RATIOS). */
+const ASPECT_RATIO_VALUES = { passport: 1.42, national_id: 1.59 } as const;
+
+// Auto-capture only fires once the document has been detected as "ready" on
+// GOOD_FRAMES_NEEDED consecutive checks AND at least MIN_AUTO_CAPTURE_DELAY_MS
+// after the stream started.  The delay lets the phone's autofocus settle —
+// without it a bright-but-empty first frame could trip the counter before the
+// guest has even aimed at the card.  "Ready" itself already requires the
+// card's edges/corners to be visible (see runQualityCheck), so an empty desk
+// or wall never counts.
+const GOOD_FRAMES_NEEDED = 3; // ~1.2 s stable document
+const MIN_AUTO_CAPTURE_DELAY_MS = 1500;
 
 export default function LiveCapture({ documentType, onCapture, onFallback }: LiveCaptureProps) {
   const { t } = useI18n();
@@ -33,10 +45,14 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
   const [cameraReady, setCameraReady] = useState(false);
 
   // ----- Auto-capture when quality is good ---------------------------------
-  // Tracks consecutive good-quality frames.  After 2 in a row (~800 ms),
-  // capture fires automatically — no tap needed.  Resets if quality dips.
+  // Tracks consecutive good-quality frames.  After GOOD_FRAMES_NEEDED in a row
+  // (~1.2 s), capture fires automatically — no tap needed.  Resets if quality
+  // dips.  qualityRef always holds the LATEST check result so capture() never
+  // reads a stale state value from an older render.
   const goodFrameCountRef = useRef(0);
   const autoCaptureFiredRef = useRef(false);
+  const qualityRef = useRef<QualityResult | null>(null);
+  const cameraReadyAtRef = useRef(0);
 
   // ----- Camera setup ------------------------------------------------------
   useEffect(() => {
@@ -64,6 +80,7 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
           video.srcObject = stream;
           video.onloadedmetadata = () => {
             video.play().catch(() => {});
+            cameraReadyAtRef.current = performance.now();
             setCameraReady(true);
           };
         }
@@ -97,15 +114,22 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
       const canvas = canvasRef.current;
       if (!video || !canvas || video.readyState < 2) return;
 
-      const result = runQualityCheck(video, canvas);
+      const result = runQualityCheck(video, canvas, ASPECT_RATIO_VALUES[documentType]);
       setQuality(result);
+      qualityRef.current = result;
 
-      // Auto-capture: trigger after 2 consecutive good frames (~800 ms)
-      // so the guest doesn't need to tap the button when the document
-      // is well-positioned (better UX, fewer blurry captures).
-      if (result.ready && !autoCaptureFiredRef.current) {
+      // Auto-capture: only once the document has been detected as ready on
+      // GOOD_FRAMES_NEEDED consecutive checks (stability) AND after the
+      // autofocus settle delay.  "Ready" already requires the card's
+      // edges/corners to be visible — an empty desk or wall never counts.
+      const elapsed = performance.now() - cameraReadyAtRef.current;
+      if (
+        result.ready &&
+        !autoCaptureFiredRef.current &&
+        elapsed >= MIN_AUTO_CAPTURE_DELAY_MS
+      ) {
         goodFrameCountRef.current++;
-        if (goodFrameCountRef.current >= 2) {
+        if (goodFrameCountRef.current >= GOOD_FRAMES_NEEDED) {
           autoCaptureFiredRef.current = true;
           capture();
         }
@@ -178,12 +202,12 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
         stopStream();
         // Pass the latest quality snapshot so the backend can log
         // laplacianVariance for threshold calibration.
-        onCapture(file, quality);
+        onCapture(file, qualityRef.current);
       },
       "image/jpeg",
       0.9,
     );
-  }, [onCapture, quality]);
+  }, [onCapture]);
 
   const handleFallback = useCallback(() => {
     stopStream();
@@ -203,6 +227,9 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
       statusMessage = t("step_identity_camera_dark");
     } else if (quality.brightness === "too_bright") {
       statusMessage = t("step_identity_camera_bright");
+    } else if (!quality.document) {
+      // Bright and sharp, but no card in the frame → guide the guest to aim.
+      statusMessage = t("step_identity_camera_align");
     } else {
       statusMessage = t("step_identity_camera_looks_good");
       statusLevel = "good";
@@ -238,10 +265,15 @@ export default function LiveCapture({ documentType, onCapture, onFallback }: Liv
           className="absolute inset-0 w-full h-full object-cover"
         />
 
-        {/* Guide overlay */}
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        {/* Guide overlay — GRAND et CENTRÉ au milieu de l'écran (50 %).
+            L'ancien cadre était plafonné à 320px et remonté par la barre du
+            bas : d'où « trop petit, trop haut ». Taille = min(88vw, 60vh),
+            sans plafond — il occupe presque toute la largeur. Le box-shadow
+            immense assombrit tout ce qui est HORS du cadre → la carte ressort
+            (scrim, UX classique de scan de pièce d'identité). */}
+        <div className="absolute inset-0 pointer-events-none">
           <div
-            className="relative w-[75%] max-w-[320px]"
+            className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(88vw,60vh)] shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]"
             style={{ aspectRatio: ASPECT_RATIOS[documentType] }}
           >
             <div

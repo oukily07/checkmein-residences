@@ -49,6 +49,7 @@
   "step_identity_camera_blurry": "Tenez le téléphone immobile",
   "step_identity_camera_dark": "Rapprochez-vous d'une source de lumière",
   "step_identity_camera_bright": "Attention aux reflets — inclinez légèrement",
+  "step_identity_camera_align": "Positionnez votre carte dans le cadre",
   "step_identity_camera_denied": "Accès à la caméra refusé — vous pouvez importer une photo à la place",
 
   "step_sign_title": "Signez pour confirmer",
