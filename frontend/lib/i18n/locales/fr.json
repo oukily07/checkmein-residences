@@ -60,6 +60,7 @@
   "step_identity_camera_bright": "Attention aux reflets — inclinez légèrement",
   "step_identity_camera_align": "Positionnez votre carte dans le cadre",
   "step_identity_camera_denied": "Accès à la caméra refusé — vous pouvez importer une photo à la place",
+  "step_identity_camera_close": "Fermer la caméra",
 
   "step_sign_title": "Signez pour confirmer",
   "step_sign_clear": "Effacer",

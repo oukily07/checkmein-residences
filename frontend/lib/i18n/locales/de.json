@@ -1,5 +1,5 @@
 {
-  "welcome_title": "Willkommen in der {residence} 👋",
+  "welcome_title": "Willkommen in der {residence} ",
   "welcome_subtitle": "Führen Sie Ihren digitalen Check-in durch",
   "welcome_start": "Check-In durchführen",
   "step_register_title": "Ihre Angaben",
@@ -47,6 +47,7 @@
   "step_identity_camera_bright": "Achten Sie auf Spiegelung — leicht neigen",
   "step_identity_camera_align": "Positionieren Sie Ihre Karte im Rahmen",
   "step_identity_camera_denied": "Kamerazugriff verweigert — laden Sie stattdessen ein Foto hoch",
+  "step_identity_camera_close": "Kamera schließen",
   "step_sign_title": "Unterschreiben",
   "step_sign_clear": "Löschen",
   "step_sign_terms_prefix": "Ich akzeptiere die",

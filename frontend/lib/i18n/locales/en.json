@@ -1,5 +1,5 @@
 {
-  "welcome_title": "Welcome to {residence} 👋",
+  "welcome_title": "Welcome to {residence} ",
   "welcome_subtitle": "Complete your digital check-in",
   "welcome_start": "Complete Check-In",
 
@@ -60,6 +60,7 @@
   "step_identity_camera_bright": "Watch for glare — tilt slightly",
   "step_identity_camera_align": "Position your ID card in the frame",
   "step_identity_camera_denied": "Camera access denied — you can upload a photo instead",
+  "step_identity_camera_close": "Close camera",
 
   "step_sign_title": "Sign to confirm",
   "step_sign_clear": "Clear",

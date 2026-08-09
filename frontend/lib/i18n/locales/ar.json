@@ -1,5 +1,5 @@
 {
-  "welcome_title": "مرحبًا بك في {residence} 👋",
+  "welcome_title": "مرحبًا بك في {residence} ",
   "welcome_subtitle": "أكمل تسجيل الوصول الرقمي الخاص بك",
   "welcome_start": "إتمام تسجيل الوصول",
   "step_register_title": "بياناتك",
@@ -47,6 +47,7 @@
   "step_identity_camera_bright": "انتبه للوهج — أمل قليلاً",
   "step_identity_camera_align": "ضع بطاقتك داخل الإطار",
   "step_identity_camera_denied": "تم رفض الوصول إلى الكاميرا — يمكنك رفع صورة بدلاً من ذلك",
+  "step_identity_camera_close": "إغلاق الكاميرا",
   "step_sign_title": "التوقيع للتأكيد",
   "step_sign_clear": "مسح",
   "step_sign_terms_prefix": "أوافق على",
