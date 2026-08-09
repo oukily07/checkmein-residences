@@ -275,11 +275,12 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
       confidence: back?.confidence === "high" ? "high" : front?.confidence ?? "low",
     };
 
-    // Le recto apporte les noms
-    if (front) {
-      merged.first_name = front.first_name;
-      merged.last_name = front.last_name;
-    }
+    // Les noms : le verso (MRZ, ligne 3 « SURNAME<<GIVEN ») est autoritaire.
+    // L'heuristique du recto dépend de l'ordre d'impression et peut rendre des
+    // noms vides (ex. label « No le » mal OCRisé) — le recto ne comble que les
+    // trous. Vu en réel : noms du verso corrects mais jamais affichés.
+    merged.first_name = back?.first_name ?? front?.first_name ?? null;
+    merged.last_name = back?.last_name ?? front?.last_name ?? null;
 
     // Le verso (MRZ) écrase les champs techniques
     if (back) {

@@ -422,17 +422,34 @@ def _find_mrz_block(raw_text: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def _mrz_date_to_iso(yymmdd: str) -> str | None:
-    """MRZ dates are YYMMDD with no century. Heuristic: treat a 2-digit
-    year as 20xx if it's <= (current year + 5) mod 100, else 19xx — this
-    correctly handles expiry dates a few years in the future while still
-    treating old birth years as 19xx. Not bulletproof for edge decades but
-    fine for the realistic range of guest ages/document validity."""
+def _mrz_date_to_iso(yymmdd: str, kind: str = "birth") -> str | None:
+    """MRZ dates are YYMMDD with no century (e.g. ``321216``).
+
+    A 2-digit year alone is ~100-year ambiguous, so the century comes from
+    ``kind``.  The old cutoff rule ``(now+5) % 100`` misread one side or the
+    other — a card expiring 16.12.**2032** (``32`` > cutoff ``31``) came out
+    ``1932-12-16`` in prod.  Callers know what the field is:
+
+    - ``birth``  → 20xx when that year is *not in the future*, else 19xx.
+    - ``expiry`` → 20xx when that year is within the last 10 years or the next
+      ~15 (a card can be a few years expired or valid up to ~10 years from
+      issue) — a year outside that window (ex. ``60`` → 2060) is a 19xx date.
+
+    ``kind`` only picks the century; an invalid month/day still → ``None``,
+    so the repair ``_date_plausible`` check is unaffected by the choice.
+    """
     if not yymmdd or len(yymmdd) != 6 or not yymmdd.isdigit():
         return None
     yy, mm, dd = int(yymmdd[0:2]), int(yymmdd[2:4]), int(yymmdd[4:6])
-    cutoff = (date.today().year + 5) % 100
-    century = 2000 if yy <= cutoff else 1900
+    now_year = date.today().year
+    year_20 = 2000 + yy
+    if kind == "expiry":
+        # Fenêtre réaliste : carte expirée depuis < 10 ans OU valable jusqu'à
+        # ~15 ans à venir (validité CNIE/passeport max ~10 ans + marge). Un
+        # « 2060 » ne peut pas être une expiration → 19xx.
+        century = 2000 if now_year - 10 <= year_20 <= now_year + 15 else 1900
+    else:
+        century = 2000 if year_20 <= now_year else 1900
     try:
         return date(century + yy, mm, dd).isoformat()
     except ValueError:
@@ -475,11 +492,28 @@ def _parse_td3_fields(lines: list[str]) -> dict:
         doc_number, _doc_check, nationality, dob, _dob_check, sex, expiry, _exp_check, _personal, _pers_check, _final_check = m2.groups()
         fields["document_number"] = doc_number.replace("<", "").strip() or None
         fields["nationality"] = nationality
-        fields["date_of_birth"] = _mrz_date_to_iso(dob)
+        fields["date_of_birth"] = _mrz_date_to_iso(dob, kind="birth")
         fields["gender"] = {"M": "male", "F": "female"}.get(sex)
-        fields["expiration_date"] = _mrz_date_to_iso(expiry)
+        fields["expiration_date"] = _mrz_date_to_iso(expiry, kind="expiry")
 
     return fields
+
+
+def _td1_document_number(issuing_state: str, doc_number: str, personal_number: str) -> str | None:
+    """Document number for a TD1 MRZ.
+
+    On the Moroccan CNIE the number printed on the FRONT of the card — the one
+    the guest knows, e.g. ``X453617`` — lives in the MRZ *personal number*
+    field (line 1, positions 15-22), NOT in the *document number* field
+    (positions 5-13) which holds a different internal reference (e.g.
+    ``OPI814H5``).  Prefer the printed number for Morocco when it looks like a
+    CIN (1-2 letters + 5-7 digits); every other issuing state keeps the
+    standard document-number field.
+    """
+    if issuing_state == "MAR" and personal_number:
+        if _CIN_NUMBER_PATTERN.fullmatch(personal_number):
+            return personal_number
+    return doc_number or None
 
 
 def _parse_td1_fields(lines: list[str]) -> dict:
@@ -518,14 +552,14 @@ def _parse_td1_fields(lines: list[str]) -> dict:
     doc_type = line1[0:2]           # "I<" or "ID"
     issuing_state = line1[2:5]      # "MAR", "FRA", …
     doc_number = line1[5:14].replace("<", "").strip()
-    # personal_number = line1[15:23].replace("<", "").strip() or None  # stored by issuing state, not returned
+    # Sur la CNIE marocaine, le N° imprimé au recto (celui que le guest connaît)
+    # est porté par ce champ « personal number » — cf. _td1_document_number().
+    personal_number = line1[15:23].replace("<", "").strip()
 
     # --- Line 2 ---
     dob_str = line2[0:6]
-    # dob_check = line2[6]
     sex = line2[7]
     expiry_str = line2[8:14]
-    # expiry_check = line2[14]
     nationality = line2[15:18]
 
     # --- Line 3: name ---
@@ -543,11 +577,11 @@ def _parse_td1_fields(lines: list[str]) -> dict:
 
     fields["first_name"] = given_raw.replace("<", " ").strip() or None
     fields["last_name"] = surname_raw.replace("<", " ").strip() or None
-    fields["date_of_birth"] = _mrz_date_to_iso(dob_str)
+    fields["date_of_birth"] = _mrz_date_to_iso(dob_str, kind="birth")
     fields["gender"] = {"M": "male", "F": "female"}.get(sex, None)
     fields["nationality"] = nationality if nationality and nationality.isalpha() else None
-    fields["document_number"] = doc_number or None
-    fields["expiration_date"] = _mrz_date_to_iso(expiry_str)
+    fields["document_number"] = _td1_document_number(issuing_state, doc_number, personal_number)
+    fields["expiration_date"] = _mrz_date_to_iso(expiry_str, kind="expiry")
 
     return fields
 

@@ -148,8 +148,10 @@ class TestFullPipelineViaAzure:
         assert result["confidence"] == "high"
         # ELSALAMIS / ZAINEB — au moins un nom est extrait de la 3e ligne.
         assert result["last_name"] or result["first_name"]
-        # VSI99998 — numéro de document lu sur la 1re ligne.
-        assert result["document_number"]
+        # U1234567 — la CNIE marocaine imprime au recto le numéro du champ
+        # « personal number » du MRZ (positions 15-22) ; VSI99998 n'est que la
+        # référence interne du champ « document number » (cf. _td1_document_number).
+        assert result["document_number"] == "U1234567"
         # 831205 → 1983-12-05 sur la 2e ligne.
         assert result["date_of_birth"] and result["date_of_birth"].startswith("1983")
         # Le texte brut est bien remonté au frontend (champs éditables).

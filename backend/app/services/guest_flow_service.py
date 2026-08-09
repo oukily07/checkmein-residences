@@ -390,23 +390,21 @@ def confirm_identity(
     for d in docs:
         if d.parsed_fields:
             if d.side == "back":
-                # Le verso (MRZ) écrase les champs document_number, expiration_date
+                # Le verso (MRZ) est autoritaire : champs techniques ET noms
+                # (ligne 3 du MRZ, « SURNAME<<GIVEN » — l'heuristique du recto
+                # dépend de l'ordre d'impression et peut rendre des noms vides).
+                # Même logique que mergeOcrResults côté frontend : le portail
+                # nom compare le guest au MÊME résultat que celui affiché à la
+                # confirmation.
                 for key in ("document_number", "expiration_date", "mrz_found", "mrz_valid", "confidence"):
                     if d.parsed_fields.get(key):
                         merged_parsed[key] = d.parsed_fields[key]
-                if d.parsed_fields.get("nationality"):
-                    merged_parsed["nationality"] = d.parsed_fields["nationality"]
-                if d.parsed_fields.get("date_of_birth"):
-                    merged_parsed["date_of_birth"] = d.parsed_fields["date_of_birth"]
-                if d.parsed_fields.get("gender"):
-                    merged_parsed["gender"] = d.parsed_fields["gender"]
-            else:
-                # Le recto (ou single) apporte les noms
-                for key in ("first_name", "last_name"):
+                for key in ("first_name", "last_name", "nationality", "date_of_birth", "gender"):
                     if d.parsed_fields.get(key):
                         merged_parsed[key] = d.parsed_fields[key]
-                # Les champs du recto comblent les trous
-                for key in ("date_of_birth", "nationality", "gender", "document_number", "expiration_date"):
+            else:
+                # Le recto (ou single) comble les trous laissés par le verso
+                for key in ("first_name", "last_name", "date_of_birth", "nationality", "gender", "document_number", "expiration_date"):
                     if key not in merged_parsed and d.parsed_fields.get(key):
                         merged_parsed[key] = d.parsed_fields[key]
 
