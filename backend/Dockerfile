@@ -5,7 +5,12 @@ FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # Cache des poids DocTR (fast_base ~63 Mo + crnn_vgg16_bn ~60 Mo) :
+    # chemin explicite pour que le volume Railway monté sur /root/.cache/doctr
+    # persiste les modèles entre restarts/deploys (sinon re-téléchargement de
+    # ~123 Mo à CHAQUE démarrage + cold start long sur le premier upload).
+    DOCTR_CACHE_DIR=/root/.cache/doctr
 
 WORKDIR /app
 

@@ -23,6 +23,7 @@
   "ocr_error_model_download_failed": "تعذّر تنزيل نموذج المسح",
   "ocr_error_model_load_failed": "فشل تحميل نموذج المسح",
   "ocr_error_inference_failed": "حدث خطأ أثناء مسح الصورة",
+  "ocr_error_backend_unavailable": "خدمة تحليل المستندات (OCR) غير متاحة مؤقتًا",
   "step_identity_ocr_timeout": "الخادم يستغرق وقتًا طويلاً في الاستجابة. قد يكون المسح الأول بطيئًا (تحميل النموذج) — يرجى إعادة المحاولة.",
   "step_identity_storage_error": "تعذّر حفظ الصورة — يرجى المحاولة مرة أخرى.",
   "step_identity_name_mismatch": "الاسم في وثيقتك لا يطابق اسم الحجز. استخدم وثيقة الشخص المحجوز أو تواصل مع الإقامة.",

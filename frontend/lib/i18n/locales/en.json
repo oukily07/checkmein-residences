@@ -25,6 +25,7 @@
   "ocr_error_model_download_failed": "the scanning model could not be downloaded",
   "ocr_error_model_load_failed": "loading the scanning model failed",
   "ocr_error_inference_failed": "an error occurred while scanning the photo",
+  "ocr_error_backend_unavailable": "the document scanning service is temporarily unavailable",
   "step_identity_ocr_timeout": "The server is taking too long to respond. The first scan can be slow (model loading) — please retry the photo.",
   "step_identity_storage_error": "The photo could not be saved — please try again.",
   "step_identity_name_mismatch": "The name on your ID doesn't match the name on the reservation. Use the ID of the person booked, or contact the residence.",

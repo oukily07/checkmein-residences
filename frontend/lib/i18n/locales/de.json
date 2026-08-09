@@ -23,6 +23,7 @@
   "ocr_error_model_download_failed": "das Scan-Modell konnte nicht heruntergeladen werden",
   "ocr_error_model_load_failed": "das Laden des Scan-Modells ist fehlgeschlagen",
   "ocr_error_inference_failed": "beim Scannen des Fotos ist ein Fehler aufgetreten",
+  "ocr_error_backend_unavailable": "der Analyse-Dienst (OCR) ist vorübergehend nicht verfügbar",
   "step_identity_ocr_timeout": "Der Server antwortet zu langsam. Der erste Scan kann langsam sein (Modell-Laden) — bitte versuchen Sie es erneut.",
   "step_identity_storage_error": "Das Foto konnte nicht gespeichert werden — bitte versuchen Sie es erneut.",
   "step_identity_name_mismatch": "Der Name auf Ihrem Ausweis stimmt nicht mit dem Namen der Buchung überein. Verwenden Sie den Ausweis der gebuchten Person oder kontaktieren Sie die Residenz.",

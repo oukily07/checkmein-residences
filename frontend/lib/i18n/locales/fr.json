@@ -25,6 +25,7 @@
   "ocr_error_model_download_failed": "le modèle d'analyse n'a pas pu être téléchargé",
   "ocr_error_model_load_failed": "le chargement du modèle d'analyse a échoué",
   "ocr_error_inference_failed": "une erreur est survenue pendant l'analyse de la photo",
+  "ocr_error_backend_unavailable": "le service d'analyse (OCR) est temporairement indisponible",
   "step_identity_ocr_timeout": "Le serveur met trop de temps à répondre. Le premier scan peut être lent (chargement du modèle) — veuillez réessayer la photo.",
   "step_identity_storage_error": "La photo n'a pas pu être enregistrée — veuillez réessayer.",
   "step_identity_name_mismatch": "Le nom sur votre pièce d'identité ne correspond pas au nom de la réservation. Utilisez la carte de la personne réservée, ou contactez la résidence.",

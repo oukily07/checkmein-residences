@@ -27,7 +27,9 @@ logged warning until it is.
 from __future__ import annotations  # annotations paresseuses → aucun crash à l'import si numpy/cv2 absents
 
 import logging
+import os
 import re
+import threading
 from collections.abc import Callable
 from datetime import date
 from io import BytesIO
@@ -37,6 +39,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 _model = None  # lazy-loaded DocTR predictor, see _get_model()
+_model_lock = threading.Lock()  # serialize model loading — see _load_model()
 
 
 def _configure_torch_threads() -> None:
@@ -619,6 +622,26 @@ def _mrz_document_type_label(code: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _load_model():
+    """Charger le prédicteur DocTR UNE seule fois (thread-safe).
+
+    Appelé uniquement sous ``_model_lock``. Le téléchargement + chargement des
+    poids (~65+60 Mo) prend 10-30 s et fait monter la RAM : si le warmup de
+    démarrage et le premier upload se chevauchent, DEUX chargements tournent en
+    même temps → RAM doublée pendant le chargement → OOM/crash du conteneur
+    Railway 2 Go (vu en réel). ``_model_lock`` sérialise : le 2e appelant
+    attend et récupère le modèle déjà chargé au lieu d'en recharger un.
+    """
+    global _model
+    if _model is not None:
+        return _model
+    from doctr.models import ocr_predictor
+
+    _configure_torch_threads()
+    _model = ocr_predictor(pretrained=True)
+    return _model
+
+
 def warm_model() -> bool:
     """Pre-load the DocTR model at app startup so the first guest request
     doesn't pay the 10-30 s cold-start penalty.  Swallows errors gracefully:
@@ -628,15 +651,14 @@ def warm_model() -> bool:
     if _model is not None:
         return True
     try:
-        from doctr.models import ocr_predictor
+        with _model_lock:
+            if _model is None:
+                _load_model()
+        logger.info("OCR model loaded successfully (cold start absorbed at startup)")
+        return True
     except ImportError:
         logger.warning("python-doctr not installed — OCR will fall back to empty fields")
         return False
-    try:
-        _configure_torch_threads()
-        _model = ocr_predictor(pretrained=True)
-        logger.info("OCR model loaded successfully (cold start absorbed at startup)")
-        return True
     except Exception as exc:
         logger.warning("Failed to pre-warm OCR model at startup — will lazy-load on first use: %s", exc)
         _model = None
@@ -648,15 +670,15 @@ def _get_model():
     if _model is not None:
         return _model
     try:
-        from doctr.models import ocr_predictor
+        with _model_lock:
+            if _model is None:
+                _load_model()
+        return _model
     except ImportError as e:
         raise RuntimeError(
             "python-doctr is not installed. Run: pip install python-doctr[torch] "
             "(already listed in backend/requirements.txt)"
         ) from e
-    _configure_torch_threads()
-    _model = ocr_predictor(pretrained=True)
-    return _model
 
 
 def _order_points(pts: np.ndarray) -> np.ndarray:
@@ -1096,6 +1118,8 @@ def _classify_ocr_error(exc: Exception) -> tuple[str, str]:
     - moteur absent (``ImportError``) — doctr/torch non installés
     - téléchargement des poids échoué (``OSError``/``TimeoutError``, réseau)
     - chargement du modèle échoué (``RuntimeError`` — OOM, architecture…)
+    - backend distant injoignable/en échec (``OcrBackendUnavailable`` — AWS
+      Textract down) → code ``ocr_backend_unavailable``, pas « erreur d'analyse »
     - erreur d'inférence (toute autre exception pendant le run)
     """
     if isinstance(exc, ImportError):
@@ -1106,7 +1130,46 @@ def _classify_ocr_error(exc: Exception) -> tuple[str, str]:
         return "model_load_failed", "le chargement du modèle d'analyse a échoué"
     if isinstance(exc, (OSError, TimeoutError)):
         return "model_download_failed", "le téléchargement du modèle d'analyse a échoué"
+    if isinstance(exc, OcrBackendUnavailable):
+        # Backend distant (AWS Textract) injoignable/en échec : message
+        # « service indisponible », pas « erreur d'analyse » — le guest peut
+        # réessayer, l'upload est déjà stocké.
+        return "ocr_backend_unavailable", "le service d'analyse (OCR) est temporairement indisponible"
     return "inference_failed", "une erreur est survenue pendant l'analyse de la photo"
+
+
+def _empty_ocr_result() -> dict:
+    """Dict OCR vide (tous champs None) + contrat d'état explicite.
+
+    Facteur commun entre le chemin in-process (DocTR) et le chemin distant
+    (AWS Textract) : chaque fonction part de cette base, puis renvoie soit
+    les champs extraits (``ocr_ok=True``), soit un échec EXPLICITE
+    (``ocr_ok=False`` + code lisible par le frontend) — jamais un retour vide
+    silencieux.
+    """
+    return {
+        "first_name": None,
+        "last_name": None,
+        "date_of_birth": None,
+        "nationality": None,
+        "gender": None,
+        "document_number": None,
+        "expiration_date": None,
+        "raw_text": "",
+        "glare_detected": False,
+        "mrz_source": False,
+        "mrz_found": False,
+        "mrz_valid": None,
+        "mrz_checksum_errors": [],
+        "mrz_repaired": [],
+        "confidence": "low",
+        # État de l'OCR lui-même (distinct de « champ vide ») : un échec du
+        # moteur (modèle absent / téléchargement / inférence) doit être
+        # EXPLICITE pour le client, pas un simple retour vide silencieux.
+        "ocr_ok": True,
+        "ocr_error_code": None,
+        "ocr_error": None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1142,29 +1205,7 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
         ``mrz_repaired`` (fields auto-corrected by single-char MRZ repair).
         Missing/unparseable fields are ``None`` — never raises.
     """
-    empty = {
-        "first_name": None,
-        "last_name": None,
-        "date_of_birth": None,
-        "nationality": None,
-        "gender": None,
-        "document_number": None,
-        "expiration_date": None,
-        "raw_text": "",
-        "glare_detected": False,
-        "mrz_source": False,
-        "mrz_found": False,
-        "mrz_valid": None,
-        "mrz_checksum_errors": [],
-        "mrz_repaired": [],
-        "confidence": "low",
-        # État de l'OCR lui-même (distinct de « champ vide ») : un échec du
-        # moteur (modèle absent / téléchargement / inférence) doit être
-        # EXPLICITE pour le client, pas un simple retour vide silencieux.
-        "ocr_ok": True,
-        "ocr_error_code": None,
-        "ocr_error": None,
-    }
+    empty = _empty_ocr_result()
 
     preprocessed = preprocess_image(image_bytes)
 
@@ -1174,7 +1215,7 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     glare_detected = _has_glare(preprocessed)
 
     try:
-        raw_text = _run_doctr(preprocessed)
+        raw_text = _run_ocr(preprocessed)
     except Exception as e:  # noqa: BLE001 - OCR failures must never break check-in
         code, message = _classify_ocr_error(e)
         logger.warning("OCR extraction failed (code=%s), returning explicit error: %s", code, e)
@@ -1248,3 +1289,69 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
     fields["ocr_error_code"] = None
     fields["ocr_error"] = None
     return fields
+
+
+# ---------------------------------------------------------------------------
+# Backend OCR : AWS Textract (délégation cloud) vs DocTR in-process
+# ---------------------------------------------------------------------------
+
+
+class OcrBackendUnavailable(Exception):
+    """Le backend OCR distant (AWS Textract) est injoignable ou en échec."""
+
+
+def _resolve_ocr_backend() -> str:
+    """Décide du moteur : ``"textract"`` ou ``"doctr"``.
+
+    ``OCR_BACKEND="textract"`` → forcé. ``"doctr"`` → forcé. ``"auto"`` →
+    Textract si des creds AWS sont présentes dans l'env, sinon DocTR in-process
+    (le dev/tests tournent sans creds et gardent le chemin historique).
+    """
+    cfg = (settings.OCR_BACKEND or "auto").lower()
+    if cfg == "textract":
+        return "textract"
+    if cfg == "doctr":
+        return "doctr"
+    # auto : les creds AWS sont des variables d'env standard boto3
+    if cfg == "auto" and (os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY")):
+        return "textract"
+    return "doctr"
+
+
+def _run_textract(image_bytes: bytes) -> str:
+    """Extraction de texte via AWS Textract ``DetectDocumentText``.
+
+    Renvoie le texte brut concaténé ligne à ligne (``\\n``) — le même format
+    que ``_run_doctr``, donc toute la chaîne de parsing (MRZ TD1/TD3 +
+    heuristiques nom/prénom) est réutilisée telle quelle : seul le moteur
+    « image → texte » change, pas le contrat. Les blocs LINE de Textract
+    correspondent aux lignes de l'image (dont les lignes MRZ de 30 chars).
+    """
+    import boto3  # noqa: PLC0415 — lazy, comme les autres imports lourds
+
+    try:
+        # La création du client ET l'appel : un EndpointConnectionError peut
+        # surgir dès boto3.client() si le DNS/région est injoignable.
+        client = boto3.client("textract", region_name=settings.AWS_REGION)
+        resp = client.detect_document_text(Document={"Bytes": image_bytes})
+    except Exception as e:  # noqa: BLE001 — boto3 lève ClientError, EndpointConnectionError…
+        raise OcrBackendUnavailable(str(e)) from e
+
+    lines = []
+    for block in resp.get("Blocks", []):
+        if block.get("BlockType") == "LINE":
+            text = (block.get("Text") or "").strip()
+            if text:
+                lines.append(text)
+    return "\n".join(lines)
+
+
+def _run_ocr(image_bytes: bytes) -> str:
+    """Lance l'OCR selon le backend configuré (Textract vs DocTR in-process).
+
+    ``_run_doctr`` reste le repli quand ``OCR_BACKEND`` vaut ``"doctr"`` ou
+    ``"auto"`` sans creds AWS (dev/tests) — le pipeline de parsing est commun.
+    """
+    if _resolve_ocr_backend() == "textract":
+        return _run_textract(image_bytes)
+    return _run_doctr(image_bytes)

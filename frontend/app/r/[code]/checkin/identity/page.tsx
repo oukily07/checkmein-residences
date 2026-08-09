@@ -148,6 +148,7 @@ export default function IdentityPage({ params }: { params: { code: string } }) {
       model_download_failed: t("ocr_error_model_download_failed"),
       model_load_failed: t("ocr_error_model_load_failed"),
       inference_failed: t("ocr_error_inference_failed"),
+      ocr_backend_unavailable: t("ocr_error_backend_unavailable"),
     };
     return (code && map[code]) ?? fallback ?? t("ocr_error_inference_failed");
   }
