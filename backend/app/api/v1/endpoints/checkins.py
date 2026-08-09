@@ -124,12 +124,12 @@ async def public_upload_identity(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-    # OCR : le moteur (AWS Textract en prod, DocTR in-process en dev) est
-    # sélectionné DANS ocr_service.extract_identity_fields (OCR_BACKEND), pas
-    # ici. Dans un endpoint ``async`` un appel synchrone bloquerait TOUT
-    # l'event loop (les autres guests, les WebSockets du dashboard, les
-    # healthchecks) — ``asyncio.to_thread`` le déporte dans un thread :
-    # l'event loop reste libre, la concurrence est gérée par uvicorn.
+    # OCR : le moteur (Azure Document Intelligence en prod, DocTR in-process
+    # en dev) est sélectionné DANS ocr_service.extract_identity_fields
+    # (OCR_BACKEND), pas ici. Dans un endpoint ``async`` un appel synchrone
+    # bloquerait TOUT l'event loop (les autres guests, les WebSockets du
+    # dashboard, les healthchecks) — ``asyncio.to_thread`` le déporte dans un
+    # thread : l'event loop reste libre, la concurrence est gérée par uvicorn.
     ocr_result = await asyncio.to_thread(
         ocr_service.extract_identity_fields, image_bytes, document_type=document_type.value
     )

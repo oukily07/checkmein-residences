@@ -27,7 +27,6 @@ logged warning until it is.
 from __future__ import annotations  # annotations paresseuses → aucun crash à l'import si numpy/cv2 absents
 
 import logging
-import os
 import re
 import threading
 from collections.abc import Callable
@@ -1118,8 +1117,9 @@ def _classify_ocr_error(exc: Exception) -> tuple[str, str]:
     - moteur absent (``ImportError``) — doctr/torch non installés
     - téléchargement des poids échoué (``OSError``/``TimeoutError``, réseau)
     - chargement du modèle échoué (``RuntimeError`` — OOM, architecture…)
-    - backend distant injoignable/en échec (``OcrBackendUnavailable`` — AWS
-      Textract down) → code ``ocr_backend_unavailable``, pas « erreur d'analyse »
+    - backend distant injoignable/en échec (``OcrBackendUnavailable`` — Azure
+      Document Intelligence down) → code ``ocr_backend_unavailable``, pas
+      « erreur d'analyse »
     - erreur d'inférence (toute autre exception pendant le run)
     """
     if isinstance(exc, ImportError):
@@ -1131,7 +1131,7 @@ def _classify_ocr_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, (OSError, TimeoutError)):
         return "model_download_failed", "le téléchargement du modèle d'analyse a échoué"
     if isinstance(exc, OcrBackendUnavailable):
-        # Backend distant (AWS Textract) injoignable/en échec : message
+        # Backend distant (Azure Document Intelligence) injoignable/en échec : message
         # « service indisponible », pas « erreur d'analyse » — le guest peut
         # réessayer, l'upload est déjà stocké.
         return "ocr_backend_unavailable", "le service d'analyse (OCR) est temporairement indisponible"
@@ -1142,7 +1142,7 @@ def _empty_ocr_result() -> dict:
     """Dict OCR vide (tous champs None) + contrat d'état explicite.
 
     Facteur commun entre le chemin in-process (DocTR) et le chemin distant
-    (AWS Textract) : chaque fonction part de cette base, puis renvoie soit
+    (Azure Document Intelligence) : chaque fonction part de cette base, puis renvoie soit
     les champs extraits (``ocr_ok=True``), soit un échec EXPLICITE
     (``ocr_ok=False`` + code lisible par le frontend) — jamais un retour vide
     silencieux.
@@ -1292,66 +1292,80 @@ def extract_identity_fields(image_bytes: bytes, document_type: str = "passport")
 
 
 # ---------------------------------------------------------------------------
-# Backend OCR : AWS Textract (délégation cloud) vs DocTR in-process
+# Backend OCR : Azure AI Document Intelligence (délégation cloud) vs DocTR
 # ---------------------------------------------------------------------------
 
 
 class OcrBackendUnavailable(Exception):
-    """Le backend OCR distant (AWS Textract) est injoignable ou en échec."""
+    """Le backend OCR distant (Azure Document Intelligence) est injoignable ou en échec."""
 
 
 def _resolve_ocr_backend() -> str:
-    """Décide du moteur : ``"textract"`` ou ``"doctr"``.
+    """Décide du moteur : ``"azure"`` ou ``"doctr"``.
 
-    ``OCR_BACKEND="textract"`` → forcé. ``"doctr"`` → forcé. ``"auto"`` →
-    Textract si des creds AWS sont présentes dans l'env, sinon DocTR in-process
-    (le dev/tests tournent sans creds et gardent le chemin historique).
+    ``OCR_BACKEND="azure"`` → forcé. ``"doctr"`` → forcé. ``"auto"`` →
+    Azure si la ressource est configurée (endpoint + clé), sinon DocTR
+    in-process (le dev/tests tournent sans Azure et gardent le chemin
+    historique).
     """
     cfg = (settings.OCR_BACKEND or "auto").lower()
-    if cfg == "textract":
-        return "textract"
+    if cfg == "azure":
+        return "azure"
     if cfg == "doctr":
         return "doctr"
-    # auto : les creds AWS sont des variables d'env standard boto3
-    if cfg == "auto" and (os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY")):
-        return "textract"
+    # auto : Azure si la ressource est configurée, sinon DocTR (dev/tests)
+    if cfg == "auto" and settings.AZURE_OCR_ENDPOINT and settings.AZURE_OCR_KEY:
+        return "azure"
     return "doctr"
 
 
-def _run_textract(image_bytes: bytes) -> str:
-    """Extraction de texte via AWS Textract ``DetectDocumentText``.
+def _run_azure(image_bytes: bytes) -> str:
+    """Extraction de texte via Azure AI Document Intelligence (``prebuilt-read``).
 
     Renvoie le texte brut concaténé ligne à ligne (``\\n``) — le même format
     que ``_run_doctr``, donc toute la chaîne de parsing (MRZ TD1/TD3 +
     heuristiques nom/prénom) est réutilisée telle quelle : seul le moteur
-    « image → texte » change, pas le contrat. Les blocs LINE de Textract
+    « image → texte » change, pas le contrat. Les lignes de la page Azure
     correspondent aux lignes de l'image (dont les lignes MRZ de 30 chars).
     """
-    import boto3  # noqa: PLC0415 — lazy, comme les autres imports lourds
+    endpoint = settings.AZURE_OCR_ENDPOINT
+    key = settings.AZURE_OCR_KEY
+    if not endpoint or not key:
+        raise OcrBackendUnavailable(
+            "Azure OCR non configuré (AZURE_OCR_ENDPOINT / AZURE_OCR_KEY)"
+        )
+
+    from azure.ai.documentintelligence import DocumentIntelligenceClient  # noqa: PLC0415
+    from azure.ai.documentintelligence.models import AnalyzeDocumentRequest  # noqa: PLC0415
+    from azure.core.credentials import AzureKeyCredential  # noqa: PLC0415
 
     try:
-        # La création du client ET l'appel : un EndpointConnectionError peut
-        # surgir dès boto3.client() si le DNS/région est injoignable.
-        client = boto3.client("textract", region_name=settings.AWS_REGION)
-        resp = client.detect_document_text(Document={"Bytes": image_bytes})
-    except Exception as e:  # noqa: BLE001 — boto3 lève ClientError, EndpointConnectionError…
+        # La création du client ET l'appel : une AzureError peut surgir dès la
+        # création (endpoint invalide) comme pendant le polling.
+        client = DocumentIntelligenceClient(endpoint, AzureKeyCredential(key))
+        poller = client.begin_analyze_document(
+            "prebuilt-read", AnalyzeDocumentRequest(bytes_source=image_bytes)
+        )
+        result = poller.result()
+    except Exception as e:  # noqa: BLE001 — AzureError, ServiceResponseError, polling…
         raise OcrBackendUnavailable(str(e)) from e
 
     lines = []
-    for block in resp.get("Blocks", []):
-        if block.get("BlockType") == "LINE":
-            text = (block.get("Text") or "").strip()
+    for page in result.pages or []:
+        for line in page.lines or []:
+            text = (line.content or "").strip()
             if text:
                 lines.append(text)
     return "\n".join(lines)
 
 
 def _run_ocr(image_bytes: bytes) -> str:
-    """Lance l'OCR selon le backend configuré (Textract vs DocTR in-process).
+    """Lance l'OCR selon le backend configuré (Azure vs DocTR in-process).
 
     ``_run_doctr`` reste le repli quand ``OCR_BACKEND`` vaut ``"doctr"`` ou
-    ``"auto"`` sans creds AWS (dev/tests) — le pipeline de parsing est commun.
+    ``"auto"`` sans Azure configuré (dev/tests) — le pipeline de parsing est
+    commun.
     """
-    if _resolve_ocr_backend() == "textract":
-        return _run_textract(image_bytes)
+    if _resolve_ocr_backend() == "azure":
+        return _run_azure(image_bytes)
     return _run_doctr(image_bytes)

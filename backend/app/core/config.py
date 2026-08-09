@@ -106,22 +106,25 @@ class Settings(BaseSettings):
     # (true) uniquement sur une instance avec assez de RAM après torch.
     OCR_PREWARM: bool = False
 
-    # --- OCR backend : AWS Textract (délégation cloud, Railway léger) ---
+    # --- OCR backend : Azure AI Document Intelligence (délégation cloud) ---
     # Au lieu d'héberger torch/DocTR dans le conteneur Railway 2 Go (cold
     # start + OOM, voir mémoire ocr-railway-coldstart), l'extraction de texte
-    # est déléguée à Textract DetectDocumentText (~0,0015 $/page, éphémère).
-    # Le parsing MRZ/héuristique du CNIE reste LOCAL : seule l'étape
-    # « image → texte brut » change de moteur (voir _run_ocr dans
-    # ocr_service.py).
-    #   "auto"    : Textract si des creds AWS sont présentes dans l'env,
-    #               sinon DocTR in-process (dev/tests sans creds).
-    #   "textract": forcé (prod Railway — mettre OCR_BACKEND=textract).
-    #   "doctr"   : forcé (contournement si Textract indisponible).
+    # est déléguée à Azure Document Intelligence `prebuilt-read` (créer la
+    # ressource Azure AI Document Intelligence dans une région UE —
+    # francecentral / westeurope — pour que les images de CNIE y soient
+    # traitées sans rétention durable). Le parsing MRZ/héuristique du CNIE
+    # reste LOCAL : seule l'étape « image → texte brut » change de moteur
+    # (voir _run_ocr dans ocr_service.py).
+    #   "auto" : Azure si la ressource est configurée (endpoint + clé), sinon
+    #            DocTR in-process (dev/tests sans Azure).
+    #   "azure": forcé (prod Railway — mettre OCR_BACKEND=azure).
+    #   "doctr": forcé (contournement si Azure indisponible).
     OCR_BACKEND: str = "auto"
-    # Région AWS pour Textract — région UE (eu-west-1 par défaut) : les images
-    # de CNIE y sont traitées sans rétention durable. Les creds (AWS_ACCESS_KEY_ID
-    # / AWS_SECRET_ACCESS_KEY) viennent de l'env, standard boto3.
-    AWS_REGION: str = "eu-west-1"
+    # Endpoint + clé de la ressource Azure AI Document Intelligence, ex.
+    # "https://checkmein-ocr.cognitiveservices.azure.com/" (+ clé primaire).
+    # Le SDK les lit directement ici (source : variables d'env Railway).
+    AZURE_OCR_ENDPOINT: str | None = None
+    AZURE_OCR_KEY: str | None = None
 
     # --- Booking link lifetime ---
     # Le lien de réservation expire après cette durée fixe depuis sa création.
