@@ -67,8 +67,11 @@ export default function DonePage({ params }: { params: { code: string } }) {
           </div>
         )}
 
-        {/* Apartment info links */}
+        {/* Apartment info — toutes les infos de l'appartement affichées ici
+            même (la landing /r/[code] n'est plus le seul endroit où les voir ;
+            on évite ainsi de renvoyer le guest vers le début du check-in). */}
         <div className="mt-8 w-full space-y-3">
+          {/* Google Maps */}
           {(booking?.google_maps_url || booking?.address) && (
             <a
               href={booking.google_maps_url || `https://maps.google.com/?q=${encodeURIComponent(booking.address!)}`}
@@ -91,7 +94,23 @@ export default function DonePage({ params }: { params: { code: string } }) {
             </a>
           )}
 
-          {/* Liens d'info appartement */}
+          {/* Adresse */}
+          {booking?.address && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("address")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.address}</p>
+              </div>
+            </div>
+          )}
+
+          {/* WiFi */}
           {booking?.wifi_name && (
             <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
               <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
@@ -109,6 +128,52 @@ export default function DonePage({ params }: { params: { code: string } }) {
             </div>
           )}
 
+          {/* Parking */}
+          {booking?.parking_info && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("parking")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.parking_info}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Arrivée */}
+          {booking?.checkin_time && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("arrival")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.checkin_time}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Départ */}
+          {booking?.checkout_time && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("checkout")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.checkout_time}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Règles de la maison */}
           {booking?.house_rules && (
             <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
               <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
@@ -123,23 +188,35 @@ export default function DonePage({ params }: { params: { code: string } }) {
             </div>
           )}
 
-          {/* Retour aux infos */}
-          <Link
-            href={`/r/${params.code}`}
-            className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white hover:bg-stone/5 transition-colors duration-300 group text-left active:translate-y-px"
-          >
-            <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0 group-hover:border-brass/30 transition-colors duration-300">
-              <svg aria-hidden="true" className="w-5 h-5 text-ink/40 group-hover:text-brass transition-colors duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
-              </svg>
+          {/* Guide de la résidence */}
+          {booking?.residence_guide && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("guide")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.residence_guide}</p>
+              </div>
             </div>
-            <span className="text-sm font-medium text-ink/70 group-hover:text-ink transition-colors duration-300">
-              {t("view_apartment_info")}
-            </span>
-            <svg aria-hidden="true" className="w-5 h-5 ml-auto text-ink/30 group-hover:text-brass group-hover:translate-x-0.5 transition-all duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-            </svg>
-          </Link>
+          )}
+
+          {/* Urgences */}
+          {booking?.emergency_contact && (
+            <div className="flex items-center gap-4 px-5 py-4 rounded-md border border-stone/50 bg-white">
+              <div className="w-10 h-10 rounded-md border border-stone/50 flex items-center justify-center shrink-0">
+                <svg aria-hidden="true" className="w-5 h-5 text-ink/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                </svg>
+              </div>
+              <div className="flex-1 text-left">
+                <p className="text-[10px] text-ink/40 uppercase tracking-wider">{t("emergency")}</p>
+                <p className="text-sm text-ink mt-0.5">{booking.emergency_contact}</p>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
